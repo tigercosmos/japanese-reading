@@ -1,0 +1,902 @@
+import { sourceNote } from "./sourceNotes";
+import { createRoot } from "react-dom/client";
+import { useState, useEffect, useRef, type ReactNode } from "react";
+import {
+  BookOpen,
+  LibraryBig,
+  Settings2,
+  Bookmark,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  ExternalLink,
+  BookOpenCheck,
+  Headphones,
+  NotebookPen,
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Repeat1,
+  Volume2,
+  X,
+  Search,
+  AudioLines,
+  LoaderCircle,
+  ListMusic,
+  CheckCircle2,
+  CalendarDays,
+  Languages,
+} from "lucide-react";
+import {
+  get,
+  persist,
+  toggle,
+  levels,
+  type Article,
+  type Summary,
+  type Voice,
+  type Engine,
+} from "./model";
+import { usePlayer } from "./player";
+import "./style.css";
+
+function IconButton({
+  label,
+  onClick,
+  children,
+  active = false,
+  disabled = false,
+  style = "",
+}: {
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+  active?: boolean;
+  disabled?: boolean;
+  style?: string;
+}) {
+  return (
+    <button
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      disabled={disabled}
+      className={"icon " + style + (active ? " on" : "")}
+    >
+      {children}
+    </button>
+  );
+}
+function Level({ level }: { level: string }) {
+  return (
+    <span className={"level n" + level[1]}>
+      {level.slice(0, 2)}
+      {level[2] && " " + level[2]}
+    </span>
+  );
+}
+function Paper({
+  book,
+  saved,
+  save,
+  done,
+  complete,
+  engine,
+  settings,
+}: {
+  book: Article;
+  saved: boolean;
+  save: () => void;
+  done: boolean;
+  complete: () => void;
+  engine: Engine;
+  settings: () => void;
+}) {
+  const audio = usePlayer(book, engine, complete);
+  const [size, setSize] = persist("size", 22);
+  const available = book.zh?.length === book.lines.length;
+  const [showZh, setShowZh] = persist("showZh", false);
+  const [marks, setMarks] = persist("marks", [true, true, true]);
+  const [tab, setTab] = useState(0),
+    [filter, setFilter] = useState(""),
+    [drawer, setDrawer] = useState(false);
+  const [focused, setFocused] = useState(-1);
+  const notes = tab ? book.grammar : book.words;
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (e.key === "Escape") setDrawer(false);
+      if (
+        document.querySelector("dialog[open]") ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLInputElement
+      )
+        return;
+      if (e.code === "Space" && !(e.target instanceof HTMLButtonElement)) {
+        e.preventDefault();
+        audio.main();
+      }
+      if (e.key === "ArrowRight" && audio.current < book.count - 1)
+        audio.play(audio.current + 1);
+      if (e.key === "ArrowLeft" && audio.current > 0)
+        audio.play(audio.current - 1);
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  function openNote(type: number, index: number) {
+    setTab(type);
+    setFilter("");
+    setFocused(index);
+    if (window.innerWidth <= 820) setDrawer(true);
+    requestAnimationFrame(() => {
+      const el = document.getElementById("note-" + index);
+      if (el && list.current) list.current.scrollTop = el.offsetTop - 12;
+    });
+  }
+  function jump(index: number) {
+    const row = book.parts.findIndex((parts) =>
+      parts.some((piece) => piece[tab + 2] === index),
+    );
+    if (row !== -1) {
+      audio.stop();
+      audio.select(row);
+      setFocused(index);
+      setDrawer(false);
+    }
+  }
+  const reading = audio.state === "playing",
+    busy = audio.state === "loading";
+  const all = audio.mode === "all" && audio.state !== "idle";
+  const note = sourceNote(book.id);
+  const cat = book.title === "まねきねこ";
+  const local = audio.info.engine === "mac" || engine === "mac";
+  const reason = (
+    {
+      permission: "Google 未授權",
+      offline: "離線備援",
+      quota: "Google 配額已滿",
+      limit: "已達字元上限",
+      length: "超過單次字數",
+    } as Record<string, string>
+  )[audio.info.reason];
+  return (
+    <>
+      <main className="layout wrap">
+        <article className="paper">
+          <section className={"banner" + (cat ? " cat" : "")}>
+            <div className="meta">
+              <Level level={book.level} />
+              <span className="category">
+                {book.source === "Dino Kids"
+                  ? "日本昔話"
+                  : book.source.split("（")[0]}
+              </span>
+            </div>
+            <h1
+              lang="ja"
+              className={
+                book.title.length > 15
+                  ? "long"
+                  : book.title.length > 8
+                    ? "mid"
+                    : ""
+              }
+            >
+              {book.title}
+            </h1>
+            <div className="details">
+              <Clock3 />
+              {Math.ceil(book.chars / 225)} 分鐘
+              <i />共 {book.count} 句<i />
+              <a href={book.url} target="_blank" rel="noreferrer">
+                {book.source === "Dino Kids" ? book.source : "原文出處"}{" "}
+                <ExternalLink />
+              </a>
+            </div>
+            <IconButton
+              label={saved ? "取消收藏" : "收藏文章"}
+              onClick={save}
+              active={saved}
+              style="save"
+            >
+              <Bookmark fill={saved ? "currentColor" : "none"} />
+            </IconButton>
+          </section>
+          <div className="tools">
+            {["振假名", "生詞", "文法"].map((label, i) => (
+              <button
+                key={label}
+                role="switch"
+                aria-checked={marks[i]}
+                className={"switch s" + i}
+                onClick={() =>
+                  setMarks(marks.map((v, j) => (i === j ? !v : v)))
+                }
+              >
+                <span />
+                {label}
+              </button>
+            ))}
+            <button
+              className="translate"
+              disabled={!available}
+              aria-pressed={showZh && available}
+              title={!available ? "這篇尚未提供中文翻譯" : showZh ? "隱藏中文翻譯" : "顯示中文翻譯"}
+              onClick={() => setShowZh(!showZh)}
+            >
+              <Languages aria-hidden="true" />
+              {available ? "翻譯" : "待翻譯"}
+            </button>
+            <div className="fontsize">
+              <button
+                onClick={() => setSize(Math.max(16, size - 2))}
+                disabled={size <= 16}
+                aria-label="縮小文字"
+              >
+                A<sup>−</sup>
+              </button>
+              <i />
+              <button
+                onClick={() => setSize(Math.min(32, size + 2))}
+                disabled={size >= 32}
+                aria-label="放大文字"
+              >
+                A<sup>+</sup>
+              </button>
+            </div>
+          </div>
+          {note && (
+            <p className="source-note">
+              {note}
+              <a href={book.url} target="_blank" rel="noreferrer">查看原文</a>
+            </p>
+          )}
+          <section className="text" lang="ja" style={{ fontSize: size }}>
+            {book.parts.map((parts, i) => (
+              <div
+                className={"line" + (i === audio.current ? " active" : "")}
+                key={i}
+                id={"line-" + i}
+                onClick={() => {
+                  audio.stop();
+                  audio.select(i, false);
+                  setFocused(-1);
+                }}
+              >
+                <button
+                  className="number"
+                  title={"朗讀第 " + (i + 1) + " 句"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    audio.play(i);
+                  }}
+                >
+                  {i === audio.current ? (
+                    <AudioLines size={18} />
+                  ) : (
+                    String(i + 1).padStart(2, "0")
+                  )}
+                </button>
+                <div>
+                  {parts.map(([str, ruby, wi, gi], j) => {
+                    const gram = marks[2] && gi >= 0,
+                      vocab = marks[1] && wi >= 0;
+                    const note = gram
+                      ? book.grammar[gi]
+                      : vocab
+                        ? book.words[wi]
+                        : null;
+                    const selected =
+                      focused >= 0 && (tab ? gi : wi) === focused;
+                    return (
+                      <span
+                        key={j}
+                        className={
+                          (gram ? "gram" : vocab ? "vocab" : "") +
+                          (selected ? " chosen" : "")
+                        }
+                        title={note ? note[0] + " · " + note[3] : undefined}
+                        onClick={
+                          note
+                            ? (e) => {
+                                e.stopPropagation();
+                                openNote(gram ? 1 : 0, gram ? gi : wi);
+                              }
+                            : undefined
+                        }
+                      >
+                        {ruby && marks[0] ? (
+                          <ruby>
+                            {str}
+                            <rt>{ruby}</rt>
+                          </ruby>
+                        ) : (
+                          str
+                        )}
+                      </span>
+                    );
+                  })}
+                  {showZh && book.zh?.[i] && (
+                    <p className="translation" lang="zh-Hant">
+                      {book.zh[i]}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ))}
+            <button className="finish" onClick={complete} disabled={done}>
+              <CheckCircle2 />
+              {done ? "已完成閱讀" : "標為已讀"}
+            </button>
+          </section>
+        </article>
+        {drawer && (
+          <button
+            className="veil"
+            onClick={() => setDrawer(false)}
+            aria-label="收起筆記"
+          />
+        )}
+        <aside className={"notes" + (drawer ? " show" : "")}>
+          <div className="notehead">
+            <h2>
+              <NotebookPen />
+              學習筆記
+            </h2>
+            <label className="select">
+              {filter || "全部程度"}
+              <ChevronDown />
+              <select
+                value={filter}
+                aria-label="筆記程度"
+                onChange={(e) => {
+                  setFilter(e.target.value);
+                  list.current?.scrollTo(0, 0);
+                }}
+              >
+                <option value="">全部程度</option>
+                {[5, 4, 3, 2, 1].map((n) => (
+                  <option value={"N" + n} key={n}>
+                    N{n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <IconButton
+              label="關閉筆記"
+              style="mobile"
+              onClick={() => setDrawer(false)}
+            >
+              <X />
+            </IconButton>
+          </div>
+          <div className="tabs">
+            {["生詞", "文法"].map((label, i) => (
+              <button
+                className={tab === i ? "selected" : ""}
+                key={label}
+                onClick={() => {
+                  setTab(i);
+                  setFocused(-1);
+                  list.current?.scrollTo(0, 0);
+                }}
+              >
+                {label}
+                <span>
+                  {
+                    (i ? book.grammar : book.words).filter(
+                      (n) => !filter || "N" + n[2] === filter,
+                    ).length
+                  }
+                </span>
+              </button>
+            ))}
+          </div>
+          <div ref={list} className="entries">
+            {notes.map(([term, kana, level, meaning], i) =>
+              filter && "N" + level !== filter ? null : (
+                <div
+                  className={"entry" + (focused === i ? " focused" : "")}
+                  id={"note-" + i}
+                  key={i}
+                >
+                  <button onClick={() => jump(i)} title="前往例句">
+                    <span className="term">
+                      <b lang="ja">{term}</b>
+                      <Level level={"N" + level} />
+                    </span>
+                    <span className="definition">
+                      {kana && kana !== term && <span lang="ja">{kana}</span>}
+                      {meaning}
+                    </span>
+                  </button>
+                  {tab === 0 ? (
+                    <IconButton
+                      label={"朗讀 " + term}
+                      onClick={() => audio.play(i, "word")}
+                    >
+                      <Volume2 />
+                    </IconButton>
+                  ) : (
+                    <IconButton label={"查看 " + term} onClick={() => jump(i)}>
+                      <ChevronRight />
+                    </IconButton>
+                  )}
+                </div>
+              ),
+            )}
+            {!notes.some((n) => !filter || "N" + n[2] === filter) && (
+              <p className="empty">這篇沒有符合的{tab ? "文法" : "生詞"}</p>
+            )}
+          </div>
+        </aside>
+      </main>
+      <button className="mobile pocket" onClick={() => setDrawer(true)}>
+        <NotebookPen />
+        筆記
+      </button>
+      <footer>
+        {audio.error && <div role="alert">{audio.error}</div>}
+        <div className="player wrap">
+          <div className="voice">
+            <button onClick={settings} title="朗讀設定">
+              <span className="headphones">
+                <Headphones />
+              </span>
+              <span>
+                <strong>
+                  {local ? "Mac 內建語音" : "Google Chirp 3 HD"}
+                  <ChevronDown />
+                </strong>
+                <small>
+                  {local ? "Kyoko" : "Aoede"} · 日語
+                  {reason ? " · " + reason : ""}
+                  {audio.info.cached ? " · 快取" : ""}
+                </small>
+              </span>
+            </button>
+          </div>
+          <div className="controls">
+            <IconButton
+              label="重播本句"
+              onClick={() => audio.play(audio.current)}
+            >
+              <Repeat1 />
+            </IconButton>
+            <IconButton
+              label="上一句"
+              onClick={() => audio.play(audio.current - 1)}
+              disabled={audio.current === 0}
+            >
+              <SkipBack fill="currentColor" />
+            </IconButton>
+            <IconButton
+              style="play"
+              label={
+                busy
+                  ? "取消載入"
+                  : reading
+                    ? "暫停"
+                    : audio.state === "paused"
+                      ? "繼續朗讀"
+                      : "朗讀本句"
+              }
+              onClick={audio.main}
+            >
+              {busy ? (
+                <LoaderCircle className="spin" />
+              ) : reading ? (
+                <Pause fill="currentColor" />
+              ) : (
+                <Play fill="currentColor" />
+              )}
+            </IconButton>
+            <IconButton
+              label="下一句"
+              onClick={() => audio.play(audio.current + 1)}
+              disabled={audio.current >= book.count - 1}
+            >
+              <SkipForward fill="currentColor" />
+            </IconButton>
+            <button
+              className={"all" + (all ? " on" : "")}
+              onClick={() => (all ? audio.stop() : audio.play(0, "all"))}
+            >
+              <ListMusic />
+              {all ? "停止全文" : "全文朗讀"}
+            </button>
+          </div>
+          <div className="position">
+            <label className="select">
+              {audio.speed
+                .toFixed(audio.speed % 0.5 === 0 ? 1 : 2)
+                .replace(/(\.\d)0$/, "$1")}
+              ×<ChevronDown />
+              <select
+                aria-label="朗讀速度"
+                onChange={(e) => audio.changeRate(Number(e.target.value))}
+                value={audio.speed}
+              >
+                {[0.6, 0.75, 0.9, 1, 1.1, 1.25, 1.5].map((s) => (
+                  <option key={s} value={s}>
+                    {s}×
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span>
+              <b>{audio.current + 1}</b> / {book.count} 句
+            </span>
+          </div>
+        </div>
+        <input
+          type="range"
+          min={1}
+          max={book.count}
+          value={audio.current + 1}
+          aria-label="選擇句子"
+          style={{
+            background:
+              "linear-gradient(to right,var(--red) " +
+              ((audio.current + 1) / book.count) * 100 +
+              "%,#e6e2da 0)",
+          }}
+          onChange={(e) => {
+            audio.stop();
+            audio.select(Number(e.target.value) - 1);
+          }}
+        />
+      </footer>
+    </>
+  );
+}
+
+function Library({
+  items,
+  pick,
+  title,
+  saved,
+  save,
+  done,
+}: {
+  items: Summary[];
+  pick: (id: string) => void;
+  title: string;
+  saved: string[];
+  save: (id: string) => void;
+  done: string[];
+}) {
+  const [q, query] = useState(""),
+    [level, setLevel] = useState(""),
+    [source, setSource] = useState(""),
+    [bilingual, setBilingual] = useState(false),
+    [page, setPage] = useState(0);
+  const showTranslationFilter = items.some((b) => !b.translated);
+  const hits = items.filter(
+    (b) =>
+      (!bilingual || b.translated) &&
+      (!level || level === b.level) &&
+      (!source || source === b.source) &&
+      (b.title + b.source).includes(q.trim()),
+  );
+  const today = new Date();
+  const day = Math.floor(
+    Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 86400000,
+  );
+  const daily = hits.filter(
+    (b) => level || b.level.startsWith("N5") || b.level.startsWith("N4"),
+  );
+  const pool = daily.length ? daily : hits;
+  const pageSize = 24,
+    last = Math.max(0, Math.ceil(hits.length / pageSize) - 1),
+    current = Math.min(page, last);
+  function step(n: number) {
+    setPage(n);
+    window.scrollTo(0, 0);
+  }
+  return (
+    <main className="catalog wrap">
+      <div className="catalog-title">
+        <h1>
+          {title}
+          <small>{hits.length.toLocaleString()} 篇</small>
+        </h1>
+        {title === "文章庫" && pool.length > 0 && (
+          <button
+            className="daily"
+            onClick={() => pick(pool[day % pool.length].id)}
+          >
+            <CalendarDays />
+            今日一篇
+          </button>
+        )}
+      </div>
+      <div className="filters">
+        <label>
+          <Search />
+          <input
+            type="search"
+            placeholder="搜尋篇名、來源"
+            value={q}
+            onChange={(e) => {
+              query(e.target.value);
+              setPage(0);
+            }}
+          />
+        </label>
+        <select
+          aria-label="文章程度"
+          value={level}
+          onChange={(e) => {
+            setLevel(e.target.value);
+            setPage(0);
+          }}
+        >
+          <option value="">全部程度</option>
+          {levels.map((l) => (
+            <option key={l}>{l}</option>
+          ))}
+        </select>
+        <select
+          aria-label="文章來源"
+          value={source}
+          onChange={(e) => {
+            setSource(e.target.value);
+            setPage(0);
+          }}
+        >
+          <option value="">所有來源</option>
+          {[...new Set(items.map((b) => b.source))].map((s) => (
+            <option key={s}>{s}</option>
+          ))}
+        </select>
+      </div>
+      {showTranslationFilter && (
+        <button
+          className="translate only-zh"
+          aria-pressed={bilingual}
+          onClick={() => {
+            setBilingual(!bilingual);
+            setPage(0);
+          }}
+        >
+          <Languages aria-hidden="true" />
+          只看有中文翻譯的文章
+        </button>
+      )}
+      <div className="grid">
+        {hits.slice(current * pageSize, (current + 1) * pageSize).map((b) => (
+          <div key={b.id} className="tile">
+            <button onClick={() => pick(b.id)}>
+              <span>
+                <Level level={b.level} />
+                {b.source.split("（")[0]}
+              </span>
+              <b lang="ja">{b.title}</b>
+              <span>
+                {b.count} 句 · {Math.ceil(b.chars / 225)} 分鐘
+                {showTranslationFilter && b.translated && (
+                  <Languages size={15} aria-label="有中文翻譯" />
+                )}
+                {done.includes(b.id) && (
+                  <em>
+                    <Check />
+                    已讀
+                  </em>
+                )}
+              </span>
+            </button>
+            <IconButton
+              label={saved.includes(b.id) ? "取消收藏" : "收藏文章"}
+              active={saved.includes(b.id)}
+              onClick={() => save(b.id)}
+            >
+              <Bookmark fill={saved.includes(b.id) ? "currentColor" : "none"} />
+            </IconButton>
+          </div>
+        ))}
+      </div>
+      {hits.length === 0 && (
+        <div className="empty">
+          {items.length
+            ? "沒有符合條件的文章"
+            : "點選文章的書籤，即可收藏在這裡。"}
+        </div>
+      )}
+      {last > 0 && (
+        <div className="pages">
+          <IconButton
+            label="上一頁"
+            disabled={current === 0}
+            onClick={() => step(current - 1)}
+          >
+            <ChevronLeft />
+          </IconButton>
+          {current + 1} / {last + 1}
+          <IconButton
+            label="下一頁"
+            disabled={current === last}
+            onClick={() => step(current + 1)}
+          >
+            <ChevronRight />
+          </IconButton>
+        </div>
+      )}
+    </main>
+  );
+}
+function App() {
+  const [page, setPage] = useState(0),
+    [items, setItems] = useState<Summary[]>([]);
+  const [id, choose] = persist("article", ""),
+    [saved, setSaved] = persist<string[]>("saved", []),
+    [done, setDone] = persist<string[]>("done", []);
+  const [book, update] = useState<Article>(),
+    [engine, setEngine] = persist<Engine>("engine", "auto");
+  const [error, setError] = useState(false),
+    [voice, setVoice] = useState<Voice>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    get<Summary[]>("articles")
+      .then((data) => {
+        setItems(data);
+        if (!data.some((a) => a.id === id)) choose(data[0].id);
+      })
+      .catch(() => setError(true));
+  }, []);
+  useEffect(() => {
+    if (!id || !items.length) return;
+    let live = true;
+    get<Article>("articles/" + id)
+      .then((data) => {
+        if (live) update(data);
+      })
+      .catch(() => {
+        if (live) setError(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [id, items]);
+  function nav(i: number) {
+    setPage(i);
+    window.scrollTo(0, 0);
+  }
+  function save(uid: string) {
+    setSaved(toggle(saved, uid));
+  }
+  function settings() {
+    dialog.current?.showModal();
+    get<Voice>("voice")
+      .then(setVoice)
+      .catch(() => setVoice(undefined));
+  }
+  const titles = ["閱讀練習", "文章庫", "我的收藏"];
+  return (
+    <>
+      <header>
+        <div className="wrap top">
+          <button className="brand" onClick={() => nav(0)}>
+            <img src="/logo.svg" alt="" />
+            日和文庫
+          </button>
+          <nav>
+            {[BookOpen, LibraryBig, Bookmark].map((Icon, i) => (
+              <button
+                key={i}
+                onClick={() => nav(i)}
+                className={page === i ? "active" : ""}
+              >
+                <Icon />
+                {titles[i]}
+              </button>
+            ))}
+          </nav>
+          <div className="actions">
+            <span>
+              <BookOpenCheck />
+              已讀 {done.length} 篇
+            </span>
+            <i />
+            <IconButton label="朗讀設定" onClick={settings}>
+              <Settings2 />
+            </IconButton>
+          </div>
+        </div>
+      </header>
+      {error ? (
+        <div className="empty">
+          無法載入文章，請確認 Python 服務正在執行。
+          <button onClick={() => location.reload()}>重新載入</button>
+        </div>
+      ) : page !== 0 ? (
+        <Library
+          key={page}
+          items={page === 1 ? items : items.filter((b) => saved.includes(b.id))}
+          title={titles[page]}
+          saved={saved}
+          save={save}
+          done={done}
+          pick={(uid) => {
+            choose(uid);
+            nav(0);
+          }}
+        />
+      ) : book && book.id === id ? (
+        <Paper
+          key={id}
+          book={book}
+          saved={saved.includes(id)}
+          save={() => save(id)}
+          done={done.includes(id)}
+          complete={() =>
+            setDone((old) => (old.includes(id) ? old : [...old, id]))
+          }
+          engine={engine}
+          settings={settings}
+        />
+      ) : (
+        <div className="empty">
+          <LoaderCircle className="spin" />
+        </div>
+      )}
+      <dialog
+        ref={dialog}
+        onClick={(e) => {
+          if (e.target === dialog.current) dialog.current?.close();
+        }}
+      >
+        <div className="preferences">
+          <div>
+            <h2>
+              <Headphones />
+              朗讀設定
+            </h2>
+            <IconButton
+              label="關閉設定"
+              onClick={() => dialog.current?.close()}
+            >
+              <X />
+            </IconButton>
+          </div>
+          {(["auto", "mac"] as const).map((v, i) => (
+            <button
+              className={engine === v ? "picked" : ""}
+              key={v}
+              onClick={() => setEngine(v)}
+            >
+              <span>
+                {i ? "僅用 Mac 內建語音" : "Google Chirp 3 HD 優先"}
+                <small>
+                  {i
+                    ? (voice?.local || "Kyoko") + " · 本機離線朗讀"
+                    : "Aoede · 無法連線或達用量上限時改用 Mac"}
+                </small>
+              </span>
+              {engine === v && <Check />}
+            </button>
+          ))}
+          {voice && (
+            <p>
+              本月本站已預留 {voice.used.toLocaleString()} /{" "}
+              {voice.limit.toLocaleString()}{" "}
+              字元。快取音檔可重播。用量不含其他服務對同一 Google 專案的請求。
+            </p>
+          )}
+          <p>
+            自動模式會將要朗讀的句子或生詞傳送至
+            Google。切換為本機語音可全程離線練習。
+          </p>
+        </div>
+      </dialog>
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);
