@@ -33,11 +33,15 @@
 
 自動模式先用 [Google Cloud Chirp 3 HD](https://docs.cloud.google.com/text-to-speech/docs/chirp3-hd) 的 `ja-JP-Chirp3-HD-Aoede`。Google 無法使用、網路中斷、配額不足或達到本站月上限時，改用 macOS 的 `/usr/bin/say` 和 Kyoko。設定可切換成「僅用 Mac 內建語音」，這時不會送出文字。可用 `say -v '?' | grep ja_JP` 查看已安裝語音。
 
-後端讀取 Google Application Default Credentials。可透過環境變數 `GOOGLE_APPLICATION_CREDENTIALS` 指定憑證檔，並以 `GOOGLE_CLOUD_QUOTA_PROJECT` 指定已啟用 Cloud Text-to-Speech 的專案。也支援以 `GOOGLE_TTS_API_KEY` 提供可使用此服務的金鑰。範例見 [.env.example](.env.example)。修改後需匯入環境變數並重啟後端，金鑰不放入前端。
+後端啟動時會自動讀取專案根目錄的 `.env`，同名設定以終端機已匯出的環境變數為優先。可參考 [.env.example](.env.example) 設定 `GOOGLE_TTS_API_KEY`，建議將金鑰限制為僅能使用 Cloud Text-to-Speech API。修改後請重啟後端。請勿將金鑰放入前端或提交到 Git。
+
+未設定金鑰時，後端使用 Google Application Default Credentials。可用 `GOOGLE_APPLICATION_CREDENTIALS` 指定憑證檔，並以 `GOOGLE_CLOUD_QUOTA_PROJECT` 指定已啟用 Cloud Text-to-Speech 的專案。
 
 Google 的[計費表](https://cloud.google.com/text-to-speech/pricing)列出 Chirp 3 HD 每月 100 萬字元的免費用量，超額會計費。本站預設上限為 100 萬，可用 `CHIRP_MONTHLY_LIMIT` 調低，設 0 就不再請求新的雲端音檔。用量以美國太平洋時間逐月累計，送出前先保留字元數。連線逾時可能保守多算。**計數僅涵蓋這個本機服務**，無法得知其他程式或其他電腦用掉的額度。若共用專案，請下調上限或用 Mac 模式。
 
-音檔以語音名稱與文字做雜湊，儲存在 `.cache/speech/`。重播相同內容或更改速度會沿用音檔。只清理音訊時可移除其中的 MP3 和 WAV，請保留記錄用量的月份 JSON。
+音檔以語音名稱與文字做雜湊，儲存在 `.cache/speech/`。相同文字和語音可跨文章共用，調速不會重新合成。全文朗讀只預載下一句。切句或停止時，後端會在合成前檢查連線是否已中斷。已經送往 Google 的請求仍可能計費。瀏覽器無法解碼 Google 音檔時會改用 Mac，在這次閱讀同一篇文章期間，重播該句也會直接用 Mac。
+
+每月用量存於 `.state/speech/YYYY-MM.json`。從舊版升級時，先開啟一次「朗讀設定」，確認用量已自動移轉，再清理 `.cache/speech/`。請保留 `.state/speech/`，刪除當月紀錄會重設本機計數。若紀錄損毀或上限設定無效，網站會繼續播放既有音檔，其他內容改用 Mac。請維持 `make run` 的單一後端程序設定，避免多個程序同時寫入用量。
 
 ## 資料流程
 

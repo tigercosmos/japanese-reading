@@ -82,10 +82,7 @@ test("Mac voice generates and reuses audio for sentence playback", async ({
   await expect(page.locator(".position span")).toHaveText("1 / 26 句");
 });
 
-test("full reading plays each sentence once in order and stops", async ({
-  page,
-}) => {
-  const nums: number[] = [];
+function silentClip() {
   const wav = Buffer.alloc(44 + 1600);
   wav.write("RIFF", 0);
   wav.writeUInt32LE(wav.length - 8, 4);
@@ -99,6 +96,72 @@ test("full reading plays each sentence once in order and stops", async ({
   wav.writeUInt16LE(16, 34);
   wav.write("data", 36);
   wav.writeUInt32LE(wav.length - 44, 40);
+  return wav;
+}
+
+test("holding an arrow requests just one sentence", async ({ page }) => {
+  const requests: string[] = [];
+  await page.route("**/api/audio/**", async (route) => {
+    requests.push(new URL(route.request().url()).pathname);
+    await route.fulfill({ body: silentClip(), contentType: "audio/wav" });
+  });
+  for (let i = 0; i < 4; i++) await page.keyboard.down("ArrowRight");
+  await page.keyboard.up("ArrowRight");
+  await expect(page.locator(".position span")).toHaveText("2 / 26 句");
+  await expect.poll(() => requests.length).toBe(1);
+  expect(requests[0]).toMatch(/sentence\/1$/);
+});
+
+test("broken cloud audio falls back to Mac once", async ({ page }) => {
+  const engines: string[] = [];
+  await page.route("**/api/audio/**", async (route) => {
+    const engine = new URL(route.request().url()).searchParams.get("engine")!;
+    engines.push(engine);
+    const local = engine === "mac";
+    await route.fulfill({
+      body: local ? silentClip() : Buffer.from("bad audio"),
+      contentType: local ? "audio/wav" : "audio/mpeg",
+      headers: { "X-Engine": local ? "mac" : "chirp" },
+    });
+  });
+  await page.getByRole("button", { name: "朗讀本句", exact: true }).click();
+  await expect(page.locator(".voice")).toContainText("雲端音檔無法播放");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(engines).toEqual(["auto", "mac"]);
+  await page.getByRole("button", { name: "重播本句" }).click();
+  await expect.poll(() => engines.slice()).toEqual(["auto", "mac", "mac"]);
+});
+
+test("stopping full reading cancels the outstanding preload", async ({ page }) => {
+  const positions: number[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/audio/**", async (route) => {
+    const n = Number(new URL(route.request().url()).pathname.split("/").pop());
+    positions.push(n);
+    if (n === 1) await pending;
+    await route.fulfill({ body: silentClip(), contentType: "audio/wav" });
+  });
+  const cancelled = page.waitForEvent("requestfailed", {
+    predicate: (r) => r.url().includes("/sentence/1?"), timeout: 4000,
+  });
+  await page.getByText("全文朗讀", { exact: true }).click();
+  await expect.poll(() => positions.length).toBe(2);
+  try {
+    await page.getByText("停止全文", { exact: true }).click();
+    await cancelled;
+  } finally {
+    release();
+  }
+  await expect(page.getByText("全文朗讀", { exact: true })).toBeVisible();
+  expect(positions).toEqual([0, 1]);
+});
+
+test("full reading plays each sentence once in order and stops", async ({
+  page,
+}) => {
+  const nums: number[] = [];
+  const wav = silentClip();
   await page.route("**/api/audio/**", (route) => {
     nums.push(Number(new URL(route.request().url()).pathname.split("/").pop()));
     return route.fulfill({

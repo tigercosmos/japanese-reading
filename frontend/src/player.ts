@@ -12,6 +12,7 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void) {
   const [info, setInfo] = useState({ engine: "", cached: false, reason: "" });
   const [error, setError] = useState("");
   const generation = useRef(0),
+    undecodable = useRef(new Set<string>()),
     [audio] = useState(() => new Audio()),
     rate = useRef(speed);
   const url = useRef(""),
@@ -66,27 +67,24 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void) {
         setError("朗讀失敗，請檢查語音設定或本機服務。");
       }
     }
+    const unit = kind === "word" ? "word" : "sentence";
     async function load(position: number) {
-      const unit = kind === "word" ? "word" : "sentence";
+      const key = unit + "/" + position;
+      const retry = engine === "auto" && undecodable.current.has(key);
+      const source = retry ? "mac" : engine;
       try {
         const response = await fetch(
-          "/api/audio/" +
-            book.id +
-            "/" +
-            unit +
-            "/" +
-            position +
-            "?engine=" +
-            engine,
+          `/api/audio/${book.id}/${key}?engine=${source}`,
           { method: "POST", signal: abort.signal },
         );
         if (!response.ok) return null;
-        return { blob: await response.blob(), headers: response.headers };
+        return { blob: await response.blob(), headers: response.headers, key, retry };
       } catch {
         return null;
       }
     }
-    async function start(position: number, pending: ReturnType<typeof load>) {
+    type Clip = ReturnType<typeof load>;
+    async function start(position: number, pending: Clip, next: Clip | null = null) {
       if (id !== generation.current) return;
       if (kind !== "word") select(position);
       setState("loading");
@@ -96,21 +94,29 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void) {
       setInfo({
         engine: clip.headers.get("x-engine") || "",
         cached: clip.headers.get("x-cached") === "1",
-        reason: clip.headers.get("x-fallback") || "",
+        reason: clip.retry ? "decode" : clip.headers.get("x-fallback") || "",
       });
       if (url.current) URL.revokeObjectURL(url.current);
       url.current = URL.createObjectURL(clip.blob);
       audio.src = url.current;
       audio.playbackRate = rate.current;
-      audio.onerror = fail;
+      let failed = false;
+      function playbackError() {
+        if (failed || id !== generation.current) return;
+        failed = true;
+        audio.onerror = audio.onended = null;
+        if (engine === "auto" && clip?.headers.get("x-engine") === "chirp" && !clip.retry) {
+          undecodable.current.add(clip.key);
+          void start(position, load(position), next);
+        } else fail();
+      }
+      audio.onerror = playbackError;
       try {
         await audio.play();
-        if (id !== generation.current) return;
+        if (failed || id !== generation.current) return;
         setState("playing");
-        const next =
-          kind === "all" && position + 1 < book.count
-            ? load(position + 1)
-            : null;
+        if (kind === "all" && position + 1 < book.count)
+          next ??= load(position + 1);
         audio.onended = () => {
           if (id !== generation.current) return;
           if (next) void start(position + 1, next);
@@ -119,8 +125,10 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void) {
             if (kind === "all") finish();
           }
         };
-      } catch {
-        fail();
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "NotSupportedError")
+          playbackError();
+        else if (!failed) fail();
       }
     }
     void start(index, load(index));

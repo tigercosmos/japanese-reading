@@ -110,6 +110,7 @@ function Paper({
     function key(e: KeyboardEvent) {
       if (e.key === "Escape") setDrawer(false);
       if (
+        e.repeat ||
         document.querySelector("dialog[open]") ||
         e.ctrlKey ||
         e.metaKey ||
@@ -164,6 +165,10 @@ function Paper({
       quota: "Google 配額已滿",
       limit: "已達字元上限",
       length: "超過單次字數",
+      rejected: "Google 拒絕此句",
+      usage: "無法確認用量",
+      config: "用量上限設定錯誤",
+      decode: "雲端音檔無法播放",
     } as Record<string, string>
   )[audio.info.reason];
   return (
@@ -456,7 +461,7 @@ function Paper({
                   <ChevronDown />
                 </strong>
                 <small>
-                  {local ? "Kyoko" : "Aoede"} · 日語
+                  {local ? "本機" : "Aoede"} · 日語
                   {reason ? " · " + reason : ""}
                   {audio.info.cached ? " · 快取" : ""}
                 </small>
@@ -885,9 +890,12 @@ function App() {
           ))}
           {voice && (
             <p>
-              本月本站已預留 {voice.used.toLocaleString()} /{" "}
-              {voice.limit.toLocaleString()}{" "}
-              字元。快取音檔可重播。用量不含其他服務對同一 Google 專案的請求。
+              {voice.limit === null
+                ? "請將 CHIRP_MONTHLY_LIMIT 設為整數並重啟後端。"
+                : voice.used === null
+                  ? "無法讀取本月用量，已暫停新的 Google 朗讀請求。"
+                  : `本月本站已預留 ${voice.used.toLocaleString()} / ${voice.limit.toLocaleString()} 字元。用量不含其他服務對同一 Google 專案的請求。`}
+              快取音檔可重播。
             </p>
           )}
           <p>

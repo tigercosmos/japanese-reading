@@ -26,8 +26,8 @@ export type Article = Summary & {
 export type Voice = {
   cloud: string;
   local: string;
-  limit: number;
-  used: number;
+  limit: number | null;
+  used: number | null;
 };
 export type Engine = "auto" | "mac";
 export const levels = [5, 4, 3, 2, 1].flatMap((n) =>

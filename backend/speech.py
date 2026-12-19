@@ -12,22 +12,49 @@ from zoneinfo import ZoneInfo
 
 import google.auth
 import requests
+from dotenv import load_dotenv
 from google.auth.transport.requests import AuthorizedSession
+
+ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT / ".env", override=False)
 
 VOICE = "ja-JP-Chirp3-HD-Aoede"
 LOCAL = os.getenv("MAC_VOICE", "Kyoko")
-CACHE = Path(__file__).resolve().parents[1] / ".cache" / "speech"
-CACHE.mkdir(parents=True, exist_ok=True)
-LIMIT = max(0, min(int(os.getenv("CHIRP_MONTHLY_LIMIT", "1000000")), 1000000))
-LOCK = threading.Lock()
+CACHE = ROOT / ".cache" / "speech"
+STATE = ROOT / ".state" / "speech"
+CLOUD_LOCK = threading.Lock()
+MAC_LOCK = threading.Lock()
+USAGE_LOCK = threading.Lock()
 retry_at = 0
 failure = ""
 
 
+def monthly_limit():
+    try:
+        return max(0, min(int(os.getenv("CHIRP_MONTHLY_LIMIT", "1000000")), 1000000))
+    except ValueError:
+        return None
+
+
+LIMIT = monthly_limit()
+
+
 def usage():
     month = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m")
-    path = CACHE / (month + ".json")
-    return path, json.loads(path.read_text()) if path.exists() else 0
+    path = STATE / (month + ".json")
+    legacy = CACHE / path.name
+    with USAGE_LOCK:
+        try:
+            STATE.mkdir(parents=True, exist_ok=True)
+            if not path.exists() and legacy.exists():
+                legacy.replace(path)
+            used = json.loads(path.read_text()) if path.exists() else 0
+            if type(used) is int and used >= 0:
+                return path, used
+        except (OSError, ValueError):
+            pass
+    # Unknown usage must never reopen the monthly budget.
+    return path, None
 
 
 def atomic_write(path, data):
@@ -57,12 +84,37 @@ def chirp(text):
             "audioConfig": {"audioEncoding": "MP3"},
         },
         timeout=(3, 10),
+        allow_redirects=False,
     )
-    response.raise_for_status()
+    if response.status_code != 200:
+        raise requests.HTTPError(response=response)
     audio = base64.b64decode(response.json()["audioContent"], validate=True)
-    if not audio:
-        raise ValueError("Empty audio")
+    if not valid_mp3(audio, len(audio)):
+        raise ValueError("Invalid MP3")
     return audio
+
+
+def valid_mp3(header, size):
+    return size >= 32 and (
+        header.startswith(b"ID3") or (header[0] == 0xFF and header[1] & 0xE0 == 0xE0)
+    )
+
+
+def cached(path):
+    try:
+        with path.open("rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            header = f.read(12)
+    except FileNotFoundError:
+        return False
+    if path.suffix == ".mp3":
+        return valid_mp3(header, size)
+    return (
+        size >= 48
+        and header[:4] == b"RIFF"
+        and header[8:] == b"WAVE"
+        and int.from_bytes(header[4:8], "little") + 8 <= size
+    )
 
 
 def mac(text, path):
@@ -83,63 +135,98 @@ def mac(text, path):
             check=True,
             timeout=45,
         )
-        if tmp.stat().st_size < 48:
-            raise ValueError("Empty speech")
+        if not cached(tmp):
+            raise ValueError("Invalid WAV")
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
 
 
-def synthesize(text, local_only=False):
-    global retry_at, failure
+def cloud_error(error):
+    """Return fallback reason, seconds to back off, and whether to refund."""
+    if isinstance(error, google.auth.exceptions.GoogleAuthError):
+        if isinstance(error, google.auth.exceptions.TransportError):
+            return "offline", 60, True
+        return "permission", 600, True
+    response = getattr(error, "response", None)
+    status = getattr(response, "status_code", None)
+    if status == 400:
+        if b"API_KEY_INVALID" in (response.content or b""):
+            return "permission", 600, True
+        return "rejected", 0, True
+    if status in (401, 403):
+        return "permission", 600, True
+    if status == 429:
+        return "quota", 600, True
+    return "offline", 60, False
 
+
+def generate_cloud(text, cloud, check_active):
+    global retry_at, failure
+    if LIMIT is None:
+        return "config"
+    if len(text.encode()) > 5000:
+        return "length"
+    path, used = usage()
+    if used is None:
+        return "usage"
+    if used + len(text) > LIMIT:
+        return "limit"
+    if time.monotonic() < retry_at:
+        return failure
+
+    check_active()
+    # Keep the reservation on ambiguous transport failures, including timeouts.
+    try:
+        atomic_write(path, str(used + len(text)).encode())
+    except OSError:
+        return "usage"
+    try:
+        data = chirp(text)
+    except (
+        google.auth.exceptions.GoogleAuthError,
+        requests.RequestException,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as error:
+        reason, delay, refund = cloud_error(error)
+        if delay:
+            failure = reason
+            retry_at = time.monotonic() + delay
+        if refund:
+            try:
+                atomic_write(path, str(used).encode())
+            except OSError:
+                return "usage"
+        return reason
+    atomic_write(cloud, data)
+    return ""
+
+
+def synthesize(text, local_only=False, check_active=lambda: None):
     def key(name):
         return hashlib.sha256((name + "\0" + text).encode()).hexdigest()
 
-    cloud = CACHE / (key(VOICE) + ".mp3")
-    local = CACHE / (key(LOCAL) + ".wav")
-    with LOCK:
-        if not local_only and cloud.exists():
+    CACHE.mkdir(parents=True, exist_ok=True)
+    reason = "manual"
+    if not local_only:
+        cloud = CACHE / (key(VOICE) + ".mp3")
+        if cached(cloud):
             return cloud, "chirp", True, ""
-        reason = "manual"
-        if not local_only:
-            path, used = usage()
-            if used + len(text) > LIMIT:
-                reason = "limit"
-            elif len(text.encode()) > 5000:
-                reason = "length"
-            elif time.monotonic() < retry_at:
-                reason = failure
-            else:
-                # Reserve before sending so a timeout cannot reopen the same budget.
-                atomic_write(path, str(used + len(text)).encode())
-                try:
-                    data = chirp(text)
-                except (
-                    google.auth.exceptions.GoogleAuthError,
-                    requests.RequestException,
-                    KeyError,
-                    ValueError,
-                ) as error:
-                    code = getattr(
-                        getattr(error, "response", None), "status_code", None
-                    )
-                    failure = reason = (
-                        "quota"
-                        if code == 429
-                        else "permission"
-                        if code in (401, 403)
-                        else "offline"
-                    )
-                    retry_at = time.monotonic() + (
-                        600 if code in (401, 403, 429) else 60
-                    )
-                    if code in (400, 401, 403, 429):
-                        atomic_write(path, str(used).encode())
-                else:
-                    atomic_write(cloud, data)
-                    return cloud, "chirp", False, ""
-        cached = local.exists()
-        if not cached:
-            mac(text, local)
-        return local, "mac", cached, reason
+        with CLOUD_LOCK:
+            if cached(cloud):
+                return cloud, "chirp", True, ""
+            reason = generate_cloud(text, cloud, check_active)
+            if not reason:
+                return cloud, "chirp", False, ""
+
+    local = CACHE / (key(LOCAL) + ".wav")
+    if cached(local):
+        return local, "mac", True, reason
+    with MAC_LOCK:
+        if cached(local):
+            return local, "mac", True, reason
+        check_active()
+        mac(text, local)
+        return local, "mac", False, reason
