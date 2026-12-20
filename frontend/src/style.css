@@ -812,6 +812,8 @@ footer [role="alert"] {
 }
 dialog {
   padding: 0;
+  width: 430px;
+  max-height: 92dvh;
   background: var(--paper);
   border: 0;
   border-radius: 18px;
@@ -857,6 +859,66 @@ dialog::backdrop,
 }
 .preferences p {
   margin-top: 16px;
+}
+.preferences > button:disabled {
+  opacity: 0.65;
+  border-style: dashed;
+}
+.prepare-story {
+  margin-top: 14px;
+  padding: 14px 16px;
+  background: #faf2e8;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.prepare-story button {
+  width: 100%;
+  background: var(--green);
+  color: white;
+  border-radius: 9px;
+  margin-top: 10px;
+  padding: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.prepare-story button:not(:disabled):hover {
+  background: #1d6258;
+  color: white;
+}
+.gemini-usage {
+  margin-top: 16px;
+  padding: 14px 16px;
+  background: #f3f4ee;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.gemini-usage div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 5px;
+}
+.gemini-usage small {
+  color: #5c615a;
+  margin-top: 7px;
+}
+.gemini-usage a {
+  color: var(--green);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.gemini-usage progress {
+  width: 100%;
+  accent-color: var(--green);
+  height: 9px;
+}
+@media (max-width: 480px) {
+  .preferences { padding: 16px; }
+  .preferences > button { padding: 11px 12px; }
+  .preferences p { margin-top: 10px; }
 }
 .catalog {
   padding: 45px 0 65px;

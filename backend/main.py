@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import speech
+from . import gemini, narration, speech
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 app = FastAPI(title="日和文庫")
@@ -69,17 +69,11 @@ def voice():
         "local": speech.LOCAL,
         "limit": speech.LIMIT,
         "used": speech.usage()[1],
+        "gemini": gemini.status(speech.STATE),
     }
 
 
-@app.post("/api/audio/{uid}/{kind}/{number}")
-def audio(
-    request: Request,
-    uid: str,
-    kind: Literal["sentence", "word"],
-    number: int,
-    engine: Literal["auto", "mac"] = "auto",
-):
+def check_origin(request):
     origin = request.headers.get("origin")
     if (
         origin is not None
@@ -87,11 +81,54 @@ def audio(
     ):
         raise HTTPException(403, "僅接受本站的朗讀請求")
 
+
+@app.get("/api/narration/{uid}")
+def narration_status(uid: str):
+    return narration.status(read(uid))
+
+
+@app.post("/api/narration/{uid}")
+def prepare_narration(
+    request: Request, uid: str, reuse_only: bool = False, regenerate: bool = False
+):
+    check_origin(request)
+    return narration.status(
+        read(uid), start=True, reuse_only=reuse_only, regenerate=regenerate
+    )
+
+
+@app.post("/api/audio/{uid}/{kind}/{number}")
+def audio(
+    request: Request,
+    uid: str,
+    kind: Literal["sentence", "word", "story"],
+    number: int,
+    engine: Literal["auto", "gemini", "mac"] = "auto",
+):
+    check_origin(request)
+
     def check_active():
         if from_thread.run(request.is_disconnected):
             raise HTTPException(499, "播放已取消")
 
     book = read(uid)
+    if kind == "story" and (engine != "gemini" or number != 0):
+        raise HTTPException(404, "找不到這段文字")
+    if engine == "gemini":
+        if narration.status(book)["state"] != "ready":
+            raise HTTPException(409, "請先完成本篇 Gemini 語音處理。")
+        if kind != "word":
+            if not 0 <= number < len(book["lines"]):
+                raise HTTPException(404, "找不到這段文字")
+            directory = narration.folder(book)
+            return FileResponse(
+                narration.master_path(directory)
+                if kind == "story"
+                else directory / f"{number}.wav",
+                media_type="audio/mpeg" if kind == "story" else "audio/wav",
+                headers={"X-Engine": "gemini", "X-Cached": "1"},
+            )
+        engine = "mac"
     items = book["lines" if kind == "sentence" else "words"]
     if not 0 <= number < len(items):
         raise HTTPException(404, "找不到這段文字")
@@ -104,6 +141,6 @@ def audio(
         raise HTTPException(503, "無法產生語音，請檢查 Mac 日文語音設定。")
     return FileResponse(
         path,
-        media_type="audio/mpeg" if name == "chirp" else "audio/wav",
+        media_type="audio/wav" if name == "mac" else "audio/mpeg",
         headers={"X-Engine": name, "X-Cached": str(int(cached)), "X-Fallback": reason},
     )

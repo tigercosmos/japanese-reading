@@ -25,7 +25,7 @@
 - 「文章庫」可依前後半級、來源與篇名篩選。「今日一篇」每天依本機日期從篩選結果挑一篇，未指定程度時優先選 N5、N4。
 - 點「翻譯」可在每句日文下方顯示淺色繁體中文，再點一次隱藏。設定保存在瀏覽器。若日後新增尚未完成審校的文章，該篇會顯示「待翻譯」，文章庫也會出現「只看有中文翻譯的文章」選項。
 - 點句子空白處可定位，點句子左側的序號可直接朗讀。點生詞實線或文法虛線會顯示對應筆記。點筆記可回到第一次出現的例句。手機可點右下方的「筆記」。
-- 底部依序為重播本句、上一句、播放／暫停、下一句、全文朗讀。全文從首句開始，播放時會預先載入下一句。左右方向鍵可切句。焦點在正文上時可用空白鍵播放或暫停。
+- 底部依序為重播本句、上一句、播放／暫停、下一句、全文朗讀。全文從首句開始，Chirp 和 Mac 會預載下一句，Gemini 直接播放完整音檔。左右方向鍵可切句。焦點在正文上時可用空白鍵播放或暫停。
 - 字級、標記、速度、收藏、每篇目前的句子與已讀狀態保存在該瀏覽器的 localStorage。全文播完或按「標為已讀」會記錄完成。
 - 每篇都有原站連結。內容和音檔只供個人本機練習。請保留來源與原作者資訊，不要將資料庫、PDF 或衍生內容公開部署或散布。
 
@@ -39,9 +39,33 @@
 
 Google 的[計費表](https://cloud.google.com/text-to-speech/pricing)列出 Chirp 3 HD 每月 100 萬字元的免費用量，超額會計費。本站預設上限為 100 萬，可用 `CHIRP_MONTHLY_LIMIT` 調低，設 0 就不再請求新的雲端音檔。用量以美國太平洋時間逐月累計，送出前先保留字元數。連線逾時可能保守多算。**計數僅涵蓋這個本機服務**，無法得知其他程式或其他電腦用掉的額度。若共用專案，請下調上限或用 Mac 模式。
 
-音檔以語音名稱與文字做雜湊，儲存在 `.cache/speech/`。相同文字和語音可跨文章共用，調速不會重新合成。全文朗讀只預載下一句。切句或停止時，後端會在合成前檢查連線是否已中斷。已經送往 Google 的請求仍可能計費。瀏覽器無法解碼 Google 音檔時會改用 Mac，在這次閱讀同一篇文章期間，重播該句也會直接用 Mac。
+Chirp 和 Mac 音檔以語音名稱與文字做雜湊，儲存在 `.cache/speech/`。相同文字和語音可跨文章共用，調速不會重新合成。切句或停止時，後端會在合成前檢查連線是否已中斷。已經送往 Google 的請求仍可能計費。瀏覽器無法解碼雲端單句音檔時會改用 Mac，在這次閱讀同一篇文章期間，重播該句也會直接用 Mac。
 
 每月用量存於 `.state/speech/YYYY-MM.json`。從舊版升級時，先開啟一次「朗讀設定」，確認用量已自動移轉，再清理 `.cache/speech/`。請保留 `.state/speech/`，刪除當月紀錄會重設本機計數。若紀錄損毀或上限設定無效，網站會繼續播放既有音檔，其他內容改用 Mac。請維持 `make run` 的單一後端程序設定，避免多個程序同時寫入用量。
+
+### Gemini 3.8 Flash TTS 與預算
+
+開啟文章，在「朗讀設定」按「用 Gemini 處理整篇故事」。每次只處理目前這一篇，將日文正文加上短停頓標記，一次送到 [Gemini 平台的語音合成 API](https://docs.cloud.google.com/gemini/platform/models/text-to-speech)，以 Aoede 朗讀。生成期間可以關閉設定或重新整理網頁，請保持後端運作。所有句子切割完成後才能選用 Gemini。若前一篇已選 Gemini，新文章還沒準備好時會先用 Mac。生詞一律用 Mac 單獨朗讀。
+
+全文朗讀直接播放原始 MP3，按時間切換反白句。上一句、下一句和重播使用從同一份錄音切出的 WAV。後端透過 macOS 的 `afconvert` 解碼，依停頓及每句假名讀音長度估算切點，可能有誤差。原始錄音存於 `.state/speech/stories/`，逐句音檔和時間索引存於 `.cache/speech/stories/`。若切句版本更新、切割中斷或逐句檔遺失，按「重新切句」可免費沿用原始 MP3。請保留整個 `.state/speech/`。
+
+超過模型單次限制、回傳不完整或切點不可靠時，Gemini 維持停用，可改用 Chirp 或 Mac。若原檔無法解碼或切句失敗，可選「重新生成整篇語音（另計費）」並確認。播放、重新切句及頁面重整都不會自動送出 Gemini 合成請求。後端透過單一背景工作執行生成和切句，並以檔案鎖避免多個服務同時寫入 Gemini 用量。
+
+**先確認試用金適用範圍。** 根據 [Google Cloud 試用條款](https://docs.cloud.google.com/free/docs/free-cloud-features)，2026 年 11 月 16 日起申請試用或升級至付費帳戶的使用者，無法將 US$300 迎新金用於 Gemini 平台。[Cloud Billing 抵免額](https://console.cloud.google.com/billing/credits)列出實際餘額、適用服務和期限。[帳戶預算通知](https://console.cloud.google.com/billing/budgets)可用來追蹤其他專案與服務的支出，通知本身不會停止計費。
+
+1. 在預定計費的專案啟用 [Gemini 平台 API](https://console.cloud.google.com/apis/library/aiplatform.googleapis.com)。後端優先使用 `GOOGLE_AGENT_API_KEY`。使用[標準 Google Cloud 金鑰](https://docs.cloud.google.com/gemini/platform/models/start/api-keys?usertype=standard)時，請確認綁定的服務帳戶具有 `aiplatform.endpoints.predict` 權限。[Express 模式的模型清單](https://docs.cloud.google.com/gemini/platform/models/start/express-mode)未列出 Gemini 3.8 Flash TTS。也可移除 `GOOGLE_AGENT_API_KEY`，改用 `GEMINI_TTS_PROJECT` 與[應用程式預設憑證（ADC）](https://docs.cloud.google.com/docs/authentication/set-up-adc-local-dev-environment)。Gemini 不會使用 Chirp 的 `GOOGLE_TTS_API_KEY`。
+2. 在根目錄 `.env` 補上以下設定，保留已有的 Chirp 設定。預設預算為零，允許重播已快取的 Gemini 音檔。確認願意負擔費用後再把預算改成自訂金額，例如 `1` 代表本站累計 US$1。
+
+   ```dotenv
+   GOOGLE_AGENT_API_KEY=your-agent-api-key
+   GEMINI_TTS_BUDGET_USD=0
+   ```
+
+3. 重新啟動 `make run`，再從「朗讀設定」處理目前的故事。開啟設定時，每 5 秒更新一次本站累計估算和預留金額。
+
+本站按 [Google 公開原價](https://cloud.google.com/model-garden/pricing)保守估算，每百萬輸入文字 token 為 US$1，每百萬輸出音訊 token 為 US$18，未扣除促銷或試用金。每次新合成先按[模型的輸入與輸出上限](https://docs.cloud.google.com/gemini/platform/models/gemini/3-8-flash-tts)預留 US$0.303104。收到用量後以實際 token 數重新計算。若逾時或缺少用量資料，保留預留金額。剩餘預算不足以預留一次請求時停止新合成。
+
+紀錄存於 `.state/speech/gemini.json`，跨月累計，請勿刪除。這是本機這份安裝的預算與估算，不會同步 Google 帳戶餘額、稅費、其他程式或其他電腦的支出。實際費用以 Google 帳單為準。
 
 ## 資料流程
 

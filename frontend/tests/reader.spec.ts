@@ -82,8 +82,8 @@ test("Mac voice generates and reuses audio for sentence playback", async ({
   await expect(page.locator(".position span")).toHaveText("1 / 26 句");
 });
 
-function silentClip() {
-  const wav = Buffer.alloc(44 + 1600);
+function silentClip(samples = 800) {
+  const wav = Buffer.alloc(44 + samples * 2);
   wav.write("RIFF", 0);
   wav.writeUInt32LE(wav.length - 8, 4);
   wav.write("WAVEfmt ", 8);
@@ -209,4 +209,143 @@ test("Traditional Chinese follows each sentence and keeps its display preference
   await expect(translations).toHaveCount(26);
   await toggle.click();
   await expect(translations).toHaveCount(0);
+});
+
+test("Gemini shows a separate local budget, persists and requests the selected engine", async ({ page }) => {
+  const sources: string[] = [];
+  await page.route("**/api/narration/*", (route) => route.fulfill({
+    json: { state: "ready", starts: Array.from({ length: 26 }, (_, i) => i) },
+  }));
+  await page.route("**/api/voice", (route) => route.fulfill({
+    json: {
+      local: "Kyoko", used: 247, limit: 950000,
+      gemini: {
+        reason: "", estimated_usd: 0.00182, reserved_usd: 0.303104,
+        budget_usd: 1, per_request_usd: 0.303104,
+      },
+    },
+  }));
+  await page.route("**/api/audio/**", (route) => {
+    sources.push(new URL(route.request().url()).searchParams.get("engine")!);
+    return route.fulfill({
+      body: silentClip(), contentType: "audio/wav",
+      headers: { "X-Engine": "gemini", "X-Cached": "1" },
+    });
+  });
+  await page.getByRole("button", { name: "朗讀設定", exact: true }).click();
+  const usage = page.getByRole("region", { name: "Gemini 費用" });
+  await expect(usage).toContainText("US$0.00182");
+  await expect(usage).toContainText("預留 US$0.303104");
+  await expect(usage.getByRole("progressbar")).toHaveAttribute("max", "1");
+  await expect(usage.getByRole("link", { name: /查餘額/ })).toHaveAttribute(
+    "href", "https://console.cloud.google.com/billing/credits",
+  );
+  await page.getByRole("button", { name: /Gemini 3.8 Flash TTS/ }).click();
+  await page.getByLabel("關閉設定").click();
+  await page.reload();
+  await expect(page.locator(".voice")).toContainText("Gemini 3.8 Flash");
+  await page.getByRole("button", { name: "朗讀本句", exact: true }).click();
+  await expect(page.locator(".voice")).toContainText("快取");
+  expect(sources).toEqual(["gemini"]);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.getByRole("button", { name: "朗讀設定", exact: true }).click();
+  await expect(usage).toBeVisible();
+  expect(await page.locator("dialog").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("Gemini prepares once, locks until split, and plays the continuous recording", async ({ page }) => {
+  const requests: string[] = [];
+  let stage = "idle";
+  let count = 0;
+  await page.route("**/api/narration/*", (route) => {
+    if (route.request().method() === "POST") {
+      count++;
+      stage = "generating";
+    }
+    return route.fulfill({ json: {
+      state: stage, starts: stage === "ready" ? Array.from({length: 26}, (_, i) => i / 10) : undefined,
+    } });
+  });
+  await page.route("**/api/audio/**", (route) => {
+    requests.push(route.request().url().split("/").slice(-2).join("/"));
+    return route.fulfill({ body: silentClip(20800), contentType: "audio/wav",
+      headers: { "X-Engine": "gemini", "X-Cached": "1" } });
+  });
+  await page.evaluate(() => localStorage.setItem("hiyori.engine", JSON.stringify("gemini")));
+  await page.reload();
+  const settings = page.getByRole("button", { name: "朗讀設定", exact: true });
+  const choice = page.getByRole("button", { name: /Gemini 3.8 Flash TTS/ });
+  await expect(page.locator(".voice")).toContainText("Mac");
+  await settings.click();
+  await expect(choice).toBeDisabled();
+  await page.getByRole("button", { name: "用 Gemini 處理整篇故事" }).click();
+  await expect.poll(() => count).toBe(1);
+  await expect(choice).toBeDisabled();
+  await expect(page.locator(".prepare-story button")).toBeDisabled();
+  stage = "splitting";
+  await page.reload();
+  await settings.click();
+  await expect(page.locator(".prepare-story")).toContainText("正在切割");
+  await expect(choice).toBeDisabled();
+  stage = "ready";
+  await expect(choice).toBeEnabled();
+  await choice.click();
+  await page.getByLabel("關閉設定").click();
+  await page.getByText("全文朗讀", { exact: true }).click();
+  await expect(page.locator(".position span")).not.toHaveText("1 / 26 句");
+  await page.getByLabel("暫停", { exact: true }).click();
+  await expect(page.locator(".finish")).toBeEnabled();
+  await page.getByLabel("繼續朗讀").click();
+  await expect(page.locator(".finish")).toBeDisabled();
+  await expect(page.locator(".position span")).toHaveText("26 / 26 句");
+  await page.getByRole("button", { name: "上一句" }).click();
+  await expect.poll(() => requests.slice()).toEqual(["story/0?engine=gemini", "sentence/24?engine=gemini"]);
+  expect(count).toBe(1);
+});
+
+test("a late Gemini status leaves current Mac audio playing", async ({ page }) => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/narration/*", async route => {
+    await pending;
+    await route.fulfill({ json: { state: "ready", starts: [0, 1] } });
+  });
+  const engines: string[] = [];
+  await page.route("**/api/audio/**", route => {
+    const name = new URL(route.request().url()).searchParams.get("engine")!;
+    engines.push(name);
+    return route.fulfill({ body: silentClip(40000), contentType: "audio/wav",
+      headers: { "X-Engine": name } });
+  });
+  await page.evaluate(() => localStorage.setItem("hiyori.engine", JSON.stringify("gemini")));
+  await page.reload();
+  try {
+    await page.getByLabel("朗讀本句", { exact: true }).click();
+    await expect(page.getByLabel("暫停", { exact: true })).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("button", { name: /Gemini 3.8 Flash TTS/, includeHidden: true })).toBeEnabled();
+  await expect(page.getByLabel("暫停", { exact: true })).toBeVisible();
+  await page.getByLabel("下一句", { exact: true }).click();
+  await expect.poll(() => engines.slice()).toEqual(["mac", "gemini"]);
+});
+
+test("re-splitting is free and regeneration requires confirmation", async ({ page }) => {
+  const queries: string[] = [];
+  await page.route("**/api/narration/**", async route => {
+    if (route.request().method() === "POST")
+      queries.push(new URL(route.request().url()).search);
+    await route.fulfill({ json: { state: "idle", saved: true, reason: "split" } });
+  });
+  await page.getByRole("button", { name: "朗讀設定", exact: true }).click();
+  await page.getByRole("button", { name: "重新切句" }).click();
+  await expect.poll(() => queries.slice()).toEqual(["?reuse_only=true"]);
+  const retry = page.getByRole("button", { name: /重新生成整篇語音/ });
+  page.once("dialog", dialog => dialog.dismiss());
+  await retry.click();
+  expect(queries).toHaveLength(1);
+  page.once("dialog", dialog => dialog.accept());
+  await retry.click();
+  await expect.poll(() => queries.slice()).toEqual(["?reuse_only=true", "?regenerate=true"]);
 });

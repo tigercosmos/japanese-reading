@@ -41,6 +41,7 @@ import {
   type Engine,
 } from "./model";
 import { usePlayer } from "./player";
+import { PrepareStory, useNarration } from "./narration";
 import "./style.css";
 
 function IconButton({
@@ -85,6 +86,7 @@ function Paper({
   done,
   complete,
   engine,
+  narration,
   settings,
 }: {
   book: Article;
@@ -93,9 +95,11 @@ function Paper({
   done: boolean;
   complete: () => void;
   engine: Engine;
+  narration: ReturnType<typeof useNarration>;
   settings: () => void;
 }) {
-  const audio = usePlayer(book, engine, complete);
+  const audio = usePlayer(book, engine, complete, narration.starts);
+  const selected = engine === "gemini" && !narration.starts ? "mac" : engine;
   const [size, setSize] = persist("size", 22);
   const available = book.zh?.length === book.lines.length;
   const [showZh, setShowZh] = persist("showZh", false);
@@ -157,7 +161,8 @@ function Paper({
   const all = audio.mode === "all" && audio.state !== "idle";
   const note = sourceNote(book.id);
   const cat = book.title === "まねきねこ";
-  const local = audio.info.engine === "mac" || engine === "mac";
+  const local = selected === "mac" || (audio.info.engine === "mac" &&
+    (audio.state !== "idle" || engine !== "gemini" || audio.info.reason === "decode"));
   const reason = (
     {
       permission: "Google 未授權",
@@ -169,6 +174,9 @@ function Paper({
       usage: "無法確認用量",
       config: "用量上限設定錯誤",
       decode: "雲端音檔無法播放",
+      setup: "Gemini 尚未設定",
+      budget: "Gemini 預算不足",
+      unavailable: "找不到專案或模型",
     } as Record<string, string>
   )[audio.info.reason];
   return (
@@ -457,11 +465,11 @@ function Paper({
               </span>
               <span>
                 <strong>
-                  {local ? "Mac 內建語音" : "Google Chirp 3 HD"}
+                  {local ? "Mac 內建語音" : engine === "gemini" ? "Gemini 3.8 Flash" : "Google Chirp 3 HD"}
                   <ChevronDown />
                 </strong>
                 <small>
-                  {local ? "本機" : "Aoede"} · 日語
+                  {narration.working ? "Gemini 處理中" : (local ? "本機" : "Aoede") + " · 日語"}
                   {reason ? " · " + reason : ""}
                   {audio.info.cached ? " · 快取" : ""}
                 </small>
@@ -737,6 +745,46 @@ function Library({
     </main>
   );
 }
+function GeminiUsage({ usage }: { usage: Voice["gemini"] }) {
+  const { reason, estimated_usd: spent, budget_usd: limit, reserved_usd: held } = usage;
+  const money = (value: number) =>
+    "US$" + value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+  const total = (spent ?? 0) + (held ?? 0);
+  return (
+    <section className="gemini-usage" aria-label="Gemini 費用">
+      <strong>Gemini · 本站累計估算</strong>
+      {spent !== null && limit !== null && (
+        <>
+          <div>
+            {money(spent)}{held ? ` ＋ 預留 ${money(held)}` : ""}
+            {limit > 0 && <span>預算 {money(limit)}</span>}
+          </div>
+          {limit > 0 && (
+            <progress aria-label="Gemini 預算使用量" max={limit} value={Math.min(total, limit)} />
+          )}
+        </>
+      )}
+      <small>
+        {usage.auth === "key" && "已讀取 Agent API 金鑰。請確認服務帳戶有 aiplatform.endpoints.predict 權限。"}
+        {reason === "setup" && (usage.auth === "none"
+          ? "請在 .env 設定 GOOGLE_AGENT_API_KEY 或專案與 ADC，再設定 Gemini 預算。"
+          : "付費朗讀已關閉。確認費用與權限後再設定 GEMINI_TTS_BUDGET_USD。")}
+        {reason === "usage" && "無法讀取 Gemini 用量，已暫停新增合成。"}
+        {reason === "config" && "請檢查 .env 的 GEMINI_TTS_BUDGET_USD。"}
+        {reason === "budget" && "剩餘預算不足以預留下一次請求，已暫停新增合成。"}
+        {!reason && `每次最多先預留 ${money(usage.per_request_usd)}，依回傳用量結算。`}
+      </small>
+      <small>
+        估算未扣除優惠。2026 年 11 月 16 日起申請試用或升級的帳戶，US$300 迎新金無法抵扣 Gemini 平台費用。
+      </small>
+      <small>
+        <a href="https://console.cloud.google.com/billing/credits" target="_blank" rel="noreferrer">查餘額與適用範圍 ↗</a>
+        {" · "}<a href="https://console.cloud.google.com/billing/budgets" target="_blank" rel="noreferrer">預算通知 ↗</a>
+      </small>
+    </section>
+  );
+}
+
 function App() {
   const [page, setPage] = useState(0),
     [items, setItems] = useState<Summary[]>([]);
@@ -748,6 +796,9 @@ function App() {
   const [error, setError] = useState(false),
     [voice, setVoice] = useState<Voice>();
   const dialog = useRef<HTMLDialogElement>(null);
+  const narration = useNarration(id);
+  const prepared = narration.state === "ready";
+  const playback = engine === "gemini" && !prepared ? "mac" : engine;
   useEffect(() => {
     get<Summary[]>("articles")
       .then((data) => {
@@ -779,11 +830,20 @@ function App() {
   }
   function settings() {
     dialog.current?.showModal();
-    get<Voice>("voice")
-      .then(setVoice)
-      .catch(() => setVoice(undefined));
+    void narration.refresh();
+    const refresh = () => get<Voice>("voice").then(setVoice).catch(() => setVoice(undefined));
+    void refresh();
+    const timer = window.setInterval(refresh, 5000);
+    dialog.current?.addEventListener("close", () => window.clearInterval(timer), { once: true });
   }
   const titles = ["閱讀練習", "文章庫", "我的收藏"];
+  const engines = [
+    ["auto", "Google Chirp 3 HD 優先", "Aoede · 無法連線或達用量上限時改用 Mac"],
+    ["gemini", "Gemini 3.8 Flash TTS", prepared
+      ? "整篇與逐句音檔已就緒 · 生詞使用 Mac"
+      : "完成本篇語音處理後才能選用"],
+    ["mac", "僅用 Mac 內建語音", (voice?.local || "Kyoko") + " · 本機離線朗讀"],
+  ] as const;
   return (
     <>
       <header>
@@ -845,6 +905,7 @@ function App() {
             setDone((old) => (old.includes(id) ? old : [...old, id]))
           }
           engine={engine}
+          narration={narration}
           settings={settings}
         />
       ) : (
@@ -871,36 +932,35 @@ function App() {
               <X />
             </IconButton>
           </div>
-          {(["auto", "mac"] as const).map((v, i) => (
+          {engines.map(([v, title, detail]) => (
             <button
-              className={engine === v ? "picked" : ""}
+              className={playback === v ? "picked" : ""}
+              aria-pressed={playback === v}
+              disabled={v === "gemini" && !prepared}
               key={v}
               onClick={() => setEngine(v)}
             >
               <span>
-                {i ? "僅用 Mac 內建語音" : "Google Chirp 3 HD 優先"}
-                <small>
-                  {i
-                    ? (voice?.local || "Kyoko") + " · 本機離線朗讀"
-                    : "Aoede · 無法連線或達用量上限時改用 Mac"}
-                </small>
+                {title}
+                <small>{detail}</small>
               </span>
-              {engine === v && <Check />}
+              {playback === v && <Check />}
             </button>
           ))}
+          {book && book.id === id && <PrepareStory title={book.title} job={narration} />}
+          {voice?.gemini && <GeminiUsage usage={voice.gemini} />}
           {voice && (
             <p>
               {voice.limit === null
                 ? "請將 CHIRP_MONTHLY_LIMIT 設為整數並重啟後端。"
                 : voice.used === null
                   ? "無法讀取本月用量，已暫停新的 Google 朗讀請求。"
-                  : `本月本站已預留 ${voice.used.toLocaleString()} / ${voice.limit.toLocaleString()} 字元。用量不含其他服務對同一 Google 專案的請求。`}
+                  : `Chirp 本月已預留 ${voice.used.toLocaleString()} / ${voice.limit.toLocaleString()} 字元。`}
               快取音檔可重播。
             </p>
           )}
           <p>
-            自動模式會將要朗讀的句子或生詞傳送至
-            Google。切換為本機語音可全程離線練習。
+            兩種雲端語音會將朗讀內容送至 Google。選擇 Mac 可離線練習。
           </p>
         </div>
       </dialog>

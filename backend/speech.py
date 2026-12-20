@@ -15,6 +15,8 @@ import requests
 from dotenv import load_dotenv
 from google.auth.transport.requests import AuthorizedSession
 
+from . import gemini
+
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env", override=False)
 
@@ -25,8 +27,7 @@ STATE = ROOT / ".state" / "speech"
 CLOUD_LOCK = threading.Lock()
 MAC_LOCK = threading.Lock()
 USAGE_LOCK = threading.Lock()
-retry_at = 0
-failure = ""
+cooldown = {}
 
 
 def monthly_limit():
@@ -156,50 +157,84 @@ def cloud_error(error):
         return "rejected", 0, True
     if status in (401, 403):
         return "permission", 600, True
+    if status == 404:
+        return "unavailable", 600, True
     if status == 429:
         return "quota", 600, True
     return "offline", 60, False
 
 
-def generate_cloud(text, cloud, check_active):
-    global retry_at, failure
-    if LIMIT is None:
-        return "config"
-    if len(text.encode()) > 5000:
+def generate_cloud(text, cloud, check_active, engine):
+    if len(text.encode()) > (32768 if engine == "gemini" else 5000):
         return "length"
-    path, used = usage()
-    if used is None:
-        return "usage"
-    if used + len(text) > LIMIT:
-        return "limit"
+    if engine == "gemini":
+        path = STATE / "gemini.json"
+        ledger = gemini.read_ledger(path)
+        reason = gemini.blocked(ledger)
+        if reason:
+            return reason
+        previous = ledger
+        reserved = dict(ledger, pending=ledger["pending"] + 1)
+    else:
+        if LIMIT is None:
+            return "config"
+        path, used = usage()
+        if used is None:
+            return "usage"
+        if used + len(text) > LIMIT:
+            return "limit"
+        previous = used
+        reserved = used + len(text)
+    retry_at, failure = cooldown.get(engine, (0, ""))
     if time.monotonic() < retry_at:
         return failure
 
     check_active()
     # Keep the reservation on ambiguous transport failures, including timeouts.
     try:
-        atomic_write(path, str(used + len(text)).encode())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, json.dumps(reserved).encode())
     except OSError:
         return "usage"
     try:
-        data = chirp(text)
+        if engine == "gemini":
+            payload = gemini.request(text)
+            gemini.settle(reserved, payload)
+            data = gemini.decode(payload)
+            if not valid_mp3(data, len(data)):
+                raise ValueError("Invalid Gemini MP3")
+        else:
+            data = chirp(text)
     except (
         google.auth.exceptions.GoogleAuthError,
         requests.RequestException,
+        AttributeError,
+        IndexError,
         KeyError,
         TypeError,
         ValueError,
     ) as error:
         reason, delay, refund = cloud_error(error)
+        if engine == "gemini" and isinstance(
+            error, (ValueError, KeyError, TypeError, IndexError)
+        ):
+            reason, delay = "incomplete", 0
         if delay:
-            failure = reason
-            retry_at = time.monotonic() + delay
-        if refund:
+            cooldown[engine] = (time.monotonic() + delay, reason)
+        if refund or engine == "gemini":
             try:
-                atomic_write(path, str(used).encode())
+                atomic_write(
+                    path, json.dumps(previous if refund else reserved).encode()
+                )
             except OSError:
                 return "usage"
         return reason
+    if engine == "gemini":
+        try:
+            atomic_write(path, json.dumps(reserved).encode())
+        except OSError:
+            # The original reservation still covers this request.
+            pass
     atomic_write(cloud, data)
     return ""
 
@@ -217,7 +252,7 @@ def synthesize(text, local_only=False, check_active=lambda: None):
         with CLOUD_LOCK:
             if cached(cloud):
                 return cloud, "chirp", True, ""
-            reason = generate_cloud(text, cloud, check_active)
+            reason = generate_cloud(text, cloud, check_active, "chirp")
             if not reason:
                 return cloud, "chirp", False, ""
 

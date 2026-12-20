@@ -28,8 +28,16 @@ export type Voice = {
   local: string;
   limit: number | null;
   used: number | null;
+  gemini: {
+    auth: "key" | "adc" | "none";
+    reason: "" | "setup" | "config" | "usage" | "budget";
+    budget_usd: number | null;
+    estimated_usd: number | null;
+    reserved_usd: number | null;
+    per_request_usd: number;
+  };
 };
-export type Engine = "auto" | "mac";
+export type Engine = "auto" | "gemini" | "mac";
 export const levels = [5, 4, 3, 2, 1].flatMap((n) =>
   ["前", "後"].map((p) => "N" + n + p),
 );

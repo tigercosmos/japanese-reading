@@ -4,7 +4,7 @@ import { persist, type Engine, type Article } from "./model";
 type Mode = "one" | "all" | "word";
 type State = "idle" | "loading" | "playing" | "paused";
 
-export function usePlayer(book: Article, engine: Engine, finish: () => void) {
+export function usePlayer(book: Article, engine: Engine, finish: () => void, starts?: number[]) {
   const [line, setLine] = persist("line." + book.id, 0);
   const [speed, setSpeed] = persist("speed", 1);
   const [state, setState] = useState<State>("idle");
@@ -23,6 +23,7 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void) {
     controller.current?.abort();
     audio.onended = null;
     audio.onerror = null;
+    audio.ontimeupdate = null;
     audio.pause();
     if (url.current) URL.revokeObjectURL(url.current);
     url.current = "";
@@ -67,11 +68,13 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void) {
         setError("朗讀失敗，請檢查語音設定或本機服務。");
       }
     }
-    const unit = kind === "word" ? "word" : "sentence";
+    const sourceEngine = engine === "gemini" && !starts ? "mac" : engine;
+    const continuous = sourceEngine === "gemini" && kind === "all";
+    const unit = continuous ? "story" : kind === "word" ? "word" : "sentence";
     async function load(position: number) {
       const key = unit + "/" + position;
-      const retry = engine === "auto" && undecodable.current.has(key);
-      const source = retry ? "mac" : engine;
+      const retry = sourceEngine !== "mac" && undecodable.current.has(sourceEngine + key);
+      const source = retry ? "mac" : sourceEngine;
       try {
         const response = await fetch(
           `/api/audio/${book.id}/${key}?engine=${source}`,
@@ -105,8 +108,8 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void) {
         if (failed || id !== generation.current) return;
         failed = true;
         audio.onerror = audio.onended = null;
-        if (engine === "auto" && clip?.headers.get("x-engine") === "chirp" && !clip.retry) {
-          undecodable.current.add(clip.key);
+        if (!continuous && sourceEngine !== "mac" && clip && clip.headers.get("x-engine") !== "mac" && !clip.retry) {
+          undecodable.current.add(sourceEngine + clip.key);
           void start(position, load(position), next);
         } else fail();
       }
@@ -115,12 +118,21 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void) {
         await audio.play();
         if (failed || id !== generation.current) return;
         setState("playing");
-        if (kind === "all" && position + 1 < book.count)
+        if (continuous && starts) {
+          let index = 0;
+          audio.ontimeupdate = () => {
+            if (id !== generation.current) return;
+            const previous = index;
+            while (index + 1 < starts.length && audio.currentTime >= starts[index + 1]) index++;
+            if (index !== previous) select(index);
+          };
+        } else if (kind === "all" && position + 1 < book.count)
           next ??= load(position + 1);
         audio.onended = () => {
           if (id !== generation.current) return;
           if (next) void start(position + 1, next);
           else {
+            if (continuous) select(book.count - 1);
             stop();
             if (kind === "all") finish();
           }
