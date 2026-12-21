@@ -742,6 +742,7 @@ footer {
   gap: 7px;
   padding: 9px 15px;
 }
+.controls .icon.on,
 .all.on {
   background: #fff0ea;
   color: var(--red);

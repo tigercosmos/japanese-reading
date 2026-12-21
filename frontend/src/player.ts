@@ -1,7 +1,7 @@
 import { useRef, useState, useEffect } from "react";
 import { persist, type Engine, type Article } from "./model";
 
-type Mode = "one" | "all" | "word";
+type Mode = "one" | "loop" | "all" | "word";
 type State = "idle" | "loading" | "playing" | "paused";
 
 export function usePlayer(book: Article, engine: Engine, finish: () => void, starts?: number[]) {
@@ -25,6 +25,7 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void, sta
     audio.onerror = null;
     audio.ontimeupdate = null;
     audio.pause();
+    audio.loop = false;
     if (url.current) URL.revokeObjectURL(url.current);
     url.current = "";
   }
@@ -102,6 +103,7 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void, sta
       if (url.current) URL.revokeObjectURL(url.current);
       url.current = URL.createObjectURL(clip.blob);
       audio.src = url.current;
+      audio.loop = kind === "loop";
       audio.playbackRate = rate.current;
       let failed = false;
       function playbackError() {

@@ -58,7 +58,7 @@ test("Mac voice generates and reuses audio for sentence playback", async ({
   await page.getByLabel("關閉設定").click();
   for (const name of [
     "朗讀本句",
-    "重播本句",
+    "單句循環",
     "下一句",
     "上一句",
     "朗讀 昔々",
@@ -71,7 +71,7 @@ test("Mac voice generates and reuses audio for sentence playback", async ({
     expect(r.status()).toBe(200);
     expect(r.headers()["x-engine"]).toBe("mac");
     expect((await r.body()).subarray(0, 4).toString()).toBe("RIFF");
-    if (name === "重播本句" || name === "上一句")
+    if (name === "單句循環" || name === "上一句")
       expect(r.headers()["x-cached"]).toBe("1");
     await expect(page.getByLabel("暫停", { exact: true })).toBeVisible();
     if (name === "朗讀本句") {
@@ -98,6 +98,43 @@ function silentClip(samples = 800) {
   wav.writeUInt32LE(wav.length - 44, 40);
   return wav;
 }
+
+test("single sentence loop replays one clip until stopped or switched", async ({ page }) => {
+  const positions: string[] = [];
+  await page.route("**/api/audio/**", route => {
+    positions.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ body: silentClip(1600), contentType: "audio/wav" });
+  });
+  await page.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      this.onseeked = () => {
+        document.body.dataset.rewinds = String(Number(document.body.dataset.rewinds || 0) + 1);
+      };
+      return play.call(this);
+    };
+  });
+  const rewinds = () => page.evaluate(() => Number(document.body.dataset.rewinds || 0));
+  const loop = page.getByRole("button", { name: "單句循環" });
+  await loop.click();
+  await expect.poll(rewinds, { timeout: 3000 }).toBeGreaterThanOrEqual(2);
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await page.getByLabel("暫停", { exact: true }).click();
+  const paused = await rewinds();
+  await page.getByLabel("繼續朗讀").click();
+  await expect.poll(rewinds).toBeGreaterThan(paused);
+  await expect(page.locator(".position span")).toHaveText("1 / 26 句");
+  expect(positions).toHaveLength(1);
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByLabel("朗讀本句", { exact: true })).toBeVisible();
+  await loop.click();
+  await expect(page.getByLabel("暫停", { exact: true })).toBeVisible();
+  await page.getByLabel("下一句", { exact: true }).click();
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByLabel("朗讀本句", { exact: true })).toBeVisible();
+  expect(positions.map(path => path.split("/").pop())).toEqual(["0", "0", "1"]);
+});
 
 test("holding an arrow requests just one sentence", async ({ page }) => {
   const requests: string[] = [];
@@ -128,7 +165,7 @@ test("broken cloud audio falls back to Mac once", async ({ page }) => {
   await expect(page.locator(".voice")).toContainText("雲端音檔無法播放");
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(engines).toEqual(["auto", "mac"]);
-  await page.getByRole("button", { name: "重播本句" }).click();
+  await page.getByRole("button", { name: "單句循環" }).click();
   await expect.poll(() => engines.slice()).toEqual(["auto", "mac", "mac"]);
 });
 

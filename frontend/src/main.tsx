@@ -48,7 +48,7 @@ function IconButton({
   label,
   onClick,
   children,
-  active = false,
+  active,
   disabled = false,
   style = "",
 }: {
@@ -63,6 +63,7 @@ function IconButton({
     <button
       title={label}
       aria-label={label}
+      aria-pressed={active}
       onClick={onClick}
       disabled={disabled}
       className={"icon " + style + (active ? " on" : "")}
@@ -159,6 +160,7 @@ function Paper({
   const reading = audio.state === "playing",
     busy = audio.state === "loading";
   const all = audio.mode === "all" && audio.state !== "idle";
+  const looping = audio.mode === "loop" && audio.state !== "idle";
   const note = sourceNote(book.id);
   const cat = book.title === "まねきねこ";
   const local = selected === "mac" || (audio.info.engine === "mac" &&
@@ -478,8 +480,9 @@ function Paper({
           </div>
           <div className="controls">
             <IconButton
-              label="重播本句"
-              onClick={() => audio.play(audio.current)}
+              label="單句循環"
+              active={looping}
+              onClick={() => looping ? audio.stop() : audio.play(audio.current, "loop")}
             >
               <Repeat1 />
             </IconButton>
