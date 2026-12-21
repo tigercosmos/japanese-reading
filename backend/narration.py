@@ -13,6 +13,7 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
 from pathlib import Path
+from statistics import median
 
 from . import gemini, speech
 
@@ -21,7 +22,10 @@ FRAME = RATE // 100
 PAUSE = " <short pause>\n"
 LOCK = threading.Lock()
 WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="narration")
-SPLITTER = 2
+SPLITTER = 3
+REPETITION = re.compile(
+    r"(?<![ぁ-ヺー])([ぁ-ヺー]{2,6})(?:[、，,！!\s]+\1)+(?![ぁ-ヺー])"
+)
 active = None
 failures = {}
 
@@ -37,10 +41,14 @@ def master_path(directory):
 
 def weights(book):
     # Estimate spoken length in morae, ignoring punctuation and small glides.
+    def morae(text):
+        return len(re.sub(r"[\W_ゃゅょぁぃぅぇぉャュョァィゥェォ]", "", text))
+
     lengths = []
     for line, parts in zip(book["lines"], book["parts"], strict=True):
         kana = "".join(reading or surface for surface, reading, *_ in parts)
-        length = len(re.sub(r"[\W_ゃゅょぁぃぅぇぉャュョァィゥェォ]", "", kana))
+        # Short repeated calls are often stretched out in narration.
+        length = morae(kana) + sum(morae(m[0]) for m in REPETITION.finditer(line))
         lengths.append(1 + max(1, length) + 0.8 * line.count("、"))
     return lengths
 
@@ -77,8 +85,10 @@ def boundaries(pcm, lengths):
     if len(points) <= len(lengths) or voiced < 2 * sum(lengths):
         raise AlignmentError("Not enough speech or pauses")
 
-    # Dynamic programming over silence candidates, with a penalty for splitting
-    # short hesitations inside a sentence. Never cut through voiced audio.
+    # Estimate the inter-sentence pause from this recording's longest gaps.
+    # A fixed cutoff treats long hesitations and sentence breaks alike.
+    gaps = sorted((p[2] for p in points[1:-1]), reverse=True)
+    typical = median(gaps[: len(lengths) - 1]) if len(lengths) > 1 else 1
     scale = voiced / sum(lengths)
     paths = {0: (0.0, math.inf)}
     parents = []
@@ -88,6 +98,7 @@ def boundaries(pcm, lengths):
         last = len(points) - len(lengths) + i
         for end in range(last if i == len(lengths) - 1 else i + 1, last + 1):
             _, at, pause = points[end]
+            pause_cost = 6 * max(0, 1 - pause / typical) if pause else 0
             for start, (score, alternate) in reversed(paths.items()):
                 span = at - points[start][1]
                 if span > expected * 2.6 + 30:
@@ -97,7 +108,7 @@ def boundaries(pcm, lengths):
                 error = (span - expected) / (expected * 0.22 + 12)
                 if abs(error) > 2:
                     continue
-                penalty = error * error + max(0, 40 - pause) * 0.12
+                penalty = error * error + pause_cost
                 best, second = scores.get(end, (math.inf, math.inf))
                 if score + penalty < best:
                     scores[end] = (score + penalty, min(best, alternate + penalty))

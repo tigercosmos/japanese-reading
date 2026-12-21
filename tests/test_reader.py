@@ -446,6 +446,55 @@ def test_narration_rejects_missing_pauses():
         narration.boundaries(b"\x00\x20" * narration.RATE, [3, 4])
 
 
+def test_narration_keeps_repeated_calls_together():
+    # Voiced and quiet durations in 10 ms frames from sentences 8–14.
+    # The calls have 620–720 ms gaps, shorter than this speaker's sentence breaks.
+    spans = [
+        (131, 36),
+        (52, 16),
+        (47, 106),
+        (101, 70),
+        (97, 90),
+        (18, 30),
+        (87, 104),
+        (111, 106),
+        (58, 11),
+        (44, 95),
+        (92, 62),
+        (91, 72),
+        (95, 92),
+        (79, 14),
+        (12, 9),
+        (25, 41),
+        (59, 22),
+        (73, 0),
+    ]
+    tone = b"\x00\x20" * narration.FRAME
+    quiet = bytes(2 * narration.FRAME)
+    pcm = b"".join(tone * v + quiet * q for v, q in spans)
+    lines = [
+        "あ" * 22,
+        "「よいしょ よいしょ」",
+        "あ" * 9,
+        "あ" * 9,
+        "あ" * 10,
+        "「よいしょ よいしょ よいしょ」",
+        "あ" * 23,
+    ]
+    book = {"lines": lines, "parts": [[[s, "", -1, -1]] for s in lines]}
+    cuts = narration.boundaries(pcm, narration.weights(book))
+    assert [c // narration.FRAME for c in cuts] == [
+        0,
+        335,
+        701,
+        933,
+        1149,
+        1362,
+        1868,
+        2248,
+    ]
+
+
 def test_narration_rejects_poor_or_ambiguous_cuts(story, monkeypatch):
     tone = b"\x00\x20" * narration.FRAME
     gap = bytes(2 * narration.FRAME)
