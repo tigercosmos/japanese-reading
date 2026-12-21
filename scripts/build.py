@@ -59,6 +59,8 @@ COMPOUNDS = {
     "お寺": "おてら",
     "おてら": "おてら",
     "おしょうさん": "おしょうさん",
+    "おでかけ": "おでかけ",
+    "ぴかっと": "ぴかっと",
     "和尚さん": "おしょうさん",
     "おとのさま": "おとのさま",
     "おじいさん": "おじいさん",
@@ -177,7 +179,29 @@ def morph(text):
         kana = jaconv.kata2hira(f.kanaBase or "")
         start = text.index(s, offset)
         offset = start + len(s)
+        if s == "わけて" and text.startswith(("あげ", "くれ", "もら"), offset):
+            yield (
+                start,
+                offset - 1,
+                "わけ",
+                ("分ける", "わける", *WORDS["分ける|わける"]),
+                "動詞",
+            )
+            yield offset - 1, offset, "て", None, "助詞"
+            continue
         word = lookup(s, f.orthBase or s, (f.lemma or s).split("-")[0], kana, f.pos1)
+        if f.pos1 == "動詞" and not KANJI.search(s):
+            left = text[max(0, start - 12) : start]
+            if kana == "ならす" and re.search(
+                r"(?:喉|のど)を(?:ごろごろ|ゴロゴロ)?$", left
+            ):
+                word = ("鳴らす", kana, *WORDS["鳴らす|ならす"])
+            elif kana == "なる" and left.endswith(
+                ("かみなりが", "雷が", "ベルが", "鐘が")
+            ):
+                word = ("鳴る", kana, *WORDS["鳴る|なる"])
+            elif s == "おり" and left.endswith(("馬を", "うまを", "電車を", "バスを")):
+                word = ("降りる", "おりる", *WORDS["降りる|おりる"])
         yield start, offset, reading, word, f.pos1
 
 
@@ -207,7 +231,10 @@ def annotate(sentence, words, grammar, readings):
                 and endings.get(b) != "助詞"
             ):
                 continue
-            if entry[0] == "～て／で（句末）" and endings.get(a) != "動詞":
+            if (
+                entry[0] in ("～て／で（句末）", "動詞て形（連接）")
+                and endings.get(a) != "動詞"
+            ):
                 continue
             if entry[0] == "～ても" and (
                 endings.get(a + 1) != "助詞"
@@ -392,6 +419,21 @@ def inline_readings(raw):
     return readings
 
 
+def study_notes(lines, readings):
+    words, grammar = {}, {}
+    parts = [annotate(line, words, grammar, readings) for line in lines]
+    for column, table in ((2, words), (3, grammar)):
+        entries = list(table)
+        table.clear()
+        for sentence in parts:
+            for part in sentence:
+                if part[column] >= 0:
+                    part[column] = table.setdefault(entries[part[column]], len(table))
+    if not grammar:
+        add_particle(parts, grammar)
+    return parts, words, grammar
+
+
 def build():
     archive = load_archive()
     library, skipped, seen = [], [], set()
@@ -440,19 +482,7 @@ def build():
             uid = hashlib.sha256(
                 (row["url"] + "\n" + row["title"]).encode()
             ).hexdigest()[:14]
-            words, grammar = {}, {}
-            parts = [annotate(line, words, grammar, readings) for line in lines]
-            for column, table in ((2, words), (3, grammar)):
-                entries = list(table)
-                table.clear()
-                for sentence in parts:
-                    for part in sentence:
-                        if part[column] >= 0:
-                            part[column] = table.setdefault(
-                                entries[part[column]], len(table)
-                            )
-            if not grammar:
-                add_particle(parts, grammar)
+            parts, words, grammar = study_notes(lines, readings)
             level = grade(row, lines, words, grammar)
             item = {
                 "id": uid,

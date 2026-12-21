@@ -576,6 +576,7 @@ function Paper({
 
 function Library({
   items,
+  narrationState,
   pick,
   title,
   saved,
@@ -583,6 +584,7 @@ function Library({
   done,
 }: {
   items: Summary[];
+  narrationState: string;
   pick: (id: string) => void;
   title: string;
   saved: string[];
@@ -593,10 +595,29 @@ function Library({
     [level, setLevel] = useState(""),
     [source, setSource] = useState(""),
     [bilingual, setBilingual] = useState(false),
+    [cachedOnly, setCachedOnly] = useState(false),
     [page, setPage] = useState(0);
+  const [recordings, setRecordings] = useState<Record<string, "ready" | "saved"> | null>();
+  useEffect(() => {
+    let version = 0;
+    function refresh() {
+      const request = ++version;
+      get<Record<string, "ready" | "saved">>("narrations")
+        .then(data => { if (version === request) setRecordings(data); })
+        .catch(() => { if (version === request) setRecordings(null); });
+    }
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      version++;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [narrationState]);
+  const cachedCount = items.filter(b => recordings?.[b.id]).length;
   const showTranslationFilter = items.some((b) => !b.translated);
   const hits = items.filter(
     (b) =>
+      (!cachedOnly || recordings?.[b.id]) &&
       (!bilingual || b.translated) &&
       (!level || level === b.level) &&
       (!source || source === b.source) &&
@@ -633,6 +654,22 @@ function Library({
             今日一篇
           </button>
         )}
+      </div>
+      <div className="library-category" role="group" aria-label="語音分類">
+        <button aria-pressed={!cachedOnly} onClick={() => {
+          setCachedOnly(false);
+          setPage(0);
+        }}>
+          {title === "文章庫" ? "全部文章" : "全部收藏"}
+        </button>
+        <button aria-pressed={cachedOnly} onClick={() => {
+          setCachedOnly(true);
+          setPage(0);
+        }}>
+          <AudioLines aria-hidden="true" />
+          Gemini 已快取
+          {recordings && <span>{cachedCount}</span>}
+        </button>
       </div>
       <div className="filters">
         <label>
@@ -698,6 +735,12 @@ function Library({
               <b lang="ja">{b.title}</b>
               <span>
                 {b.count} 句 · {Math.ceil(b.chars / 225)} 分鐘
+                {recordings?.[b.id] && (
+                  <em title={recordings[b.id] === "ready" ? "Gemini 已快取" : "已有 Gemini 原檔，請在朗讀設定重新切句"}>
+                    <AudioLines aria-hidden="true" />
+                    {recordings[b.id] === "ready" ? "Gemini" : "待切句"}
+                  </em>
+                )}
                 {showTranslationFilter && b.translated && (
                   <Languages size={15} aria-label="有中文翻譯" />
                 )}
@@ -721,8 +764,10 @@ function Library({
       </div>
       {hits.length === 0 && (
         <div className="empty">
-          {items.length
-            ? "沒有符合條件的文章"
+          {cachedOnly && recordings === undefined ? "正在讀取 Gemini 快取…"
+            : cachedOnly && recordings === null ? "無法讀取 Gemini 快取，請重新整理。"
+            : cachedOnly && cachedCount === 0 ? "這裡還沒有 Gemini 錄音。可在文章的「朗讀設定」中生成。"
+            : items.length ? "沒有符合條件的文章"
             : "點選文章的書籤，即可收藏在這裡。"}
         </div>
       )}
@@ -887,6 +932,7 @@ function App() {
       ) : page !== 0 ? (
         <Library
           key={page}
+          narrationState={narration.state}
           items={page === 1 ? items : items.filter((b) => saved.includes(b.id))}
           title={titles[page]}
           saved={saved}

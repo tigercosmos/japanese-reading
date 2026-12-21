@@ -13,7 +13,7 @@ import pytest
 import requests
 from fastapi.testclient import TestClient
 from backend import main, narration, speech
-from scripts.build import LEVELS, INLINE, sentences
+from scripts.build import LEVELS, INLINE, sentences, study_notes
 
 client = TestClient(main.app)
 
@@ -66,6 +66,29 @@ def test_story():
     assert client.get("/api/articles/bad").status_code == 404
     assert client.post("/api/audio/bad/sentence/0").status_code == 404
     assert client.post("/api/audio/" + first["id"] + "/sentence/-1").status_code == 404
+
+
+def test_kana_verb_notes_and_inflections():
+    lines = [
+        "ねこは のどを ごろごろ ならして、おしょうさんの ひざに すりよりました。",
+        "かみなりが なりました。",
+        "まっくらに なりました。",
+    ]
+    parts, words, grammar = study_notes(lines, {})
+    terms = list(words)
+    assert [(s, terms[w][0]) for s, _, w, _ in parts[0] if w >= 0] == [
+        ("ねこ", "猫"),
+        ("のど", "喉"),
+        ("ごろごろ", "ごろごろ"),
+        ("ならし", "鳴らす"),
+        ("おしょうさん", "和尚さん"),
+        ("ひざ", "膝"),
+        ("すりより", "擦り寄る"),
+    ]
+    assert [s for s, _, _, g in parts[0] if g >= 0] == ["て", "ました"]
+    assert any(t[0] == "動詞て形（連接）" for t in grammar)
+    assert any(w >= 0 and terms[w][0] == "鳴る" for _, _, w, _ in parts[1])
+    assert not any(w >= 0 and terms[w][0] == "鳴る" for _, _, w, _ in parts[2])
 
 
 MP3 = b"\xff\xf3\x84\xc0" + bytes(188)
@@ -359,6 +382,23 @@ def story(gemini_api, monkeypatch):
 
 def wait_narration():
     narration.WORKER.submit(lambda: None).result(timeout=5)
+
+
+def test_cached_narrations_distinguish_master_and_complete_story(
+    story, gemini_api, monkeypatch
+):
+    monkeypatch.setattr(main, "listed", lambda revision: [{"id": "demo", "count": 2}])
+    monkeypatch.setattr(main, "cached_article", lambda uid, revision: story)
+    url = "/api/narrations"
+    assert client.get(url).json() == {}
+    narration.status(story, start=True)
+    wait_narration()
+    assert client.get(url).json() == {"demo": "ready"}
+    (narration.folder(story) / "1.wav").unlink()
+    assert client.get(url).json() == {"demo": "saved"}
+    narration.master_path(narration.folder(story)).unlink()
+    assert client.get(url).json() == {}
+    assert len(gemini_api[0]) == 1
 
 
 def test_gemini_audio_api_and_cache(story, gemini_api, monkeypatch):

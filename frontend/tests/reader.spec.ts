@@ -32,6 +32,37 @@ test("library filtering, article persistence, reading notes and bookmarks", asyn
   await expect(page.locator(".actions")).toContainText("已讀 1 篇");
 });
 
+test("kana verb stems open dictionary notes separately from their endings", async ({ page }) => {
+  const line = page.locator("#line-5");
+  await expect(line.locator(".vocab")).toHaveCount(7);
+  for (const [surface, term] of [["ならし", "鳴らす"], ["ひざ", "膝"], ["すりより", "擦り寄る"]]) {
+    await line.locator(".vocab").filter({ hasText: surface }).click();
+    await expect(page.locator(".entry.focused b")).toHaveText(term);
+  }
+  await line.getByText("て", { exact: true }).click();
+  await expect(page.locator(".entry.focused b")).toHaveText("動詞て形（連接）");
+});
+
+test("Gemini library category includes cached stories and supports search", async ({ page }) => {
+  const [first, second] = await (await page.request.get("/api/articles")).json();
+  await page.route("**/api/narrations", route => route.fulfill({
+    json: { [first.id]: "ready", [second.id]: "saved" },
+  }));
+  await page.locator("nav").getByText("文章庫").click();
+  const cached = page.getByRole("button", { name: /Gemini 已快取/ });
+  await expect(cached).toContainText("2");
+  await cached.click();
+  await expect(page.locator(".tile b")).toHaveText([first.title, second.title]);
+  await expect(page.locator(".tile").last()).toContainText("待切句");
+  await page.getByRole("searchbox").fill(second.title);
+  await expect(page.locator(".tile b")).toHaveText([second.title]);
+  await page.getByRole("searchbox").clear();
+  await page.setViewportSize({ width: 320, height: 740 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.getByRole("button", { name: "全部文章" }).click();
+  await expect(page.locator(".tile")).toHaveCount(24);
+});
+
 test("mobile layout and jump between a word and its sentence", async ({
   page,
 }) => {

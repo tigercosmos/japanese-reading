@@ -57,6 +57,35 @@ def read(uid):
     return cached_article(uid, INDEX.stat().st_mtime_ns)
 
 
+@lru_cache(maxsize=4096)
+def narration_key(uid, revision):
+    return narration.folder(cached_article(uid, revision)).name
+
+
+@app.get("/api/narrations")
+def cached_narrations():
+    revision = INDEX.stat().st_mtime_ns
+    keys = {
+        path.parent.name
+        for root in (speech.STATE, speech.CACHE)
+        for path in (root / "stories").glob("*/story.mp3")
+        if speech.cached(path)
+    }
+    result = {}
+    for entry in listed(revision):
+        if not keys:
+            break
+        uid = entry["id"]
+        key = narration_key(uid, revision)
+        if key in keys:
+            directory = speech.CACHE / "stories" / key
+            result[uid] = (
+                "ready" if narration.ready(directory, entry["count"]) else "saved"
+            )
+            keys.remove(key)
+    return result
+
+
 @app.get("/api/articles/{uid}")
 def article(uid: str):
     return read(uid)
