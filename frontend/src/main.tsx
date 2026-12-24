@@ -1,6 +1,6 @@
 import { sourceNote } from "./sourceNotes";
 import { createRoot } from "react-dom/client";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useMemo, useRef, type ReactNode } from "react";
 import {
   BookOpen,
   LibraryBig,
@@ -29,6 +29,9 @@ import {
   CheckCircle2,
   CalendarDays,
   Languages,
+  Download,
+  WifiOff,
+  Trash2,
 } from "lucide-react";
 import {
   get,
@@ -42,6 +45,7 @@ import {
 } from "./model";
 import { usePlayer } from "./player";
 import { PrepareStory, useNarration } from "./narration";
+import { useDownloads, type Downloads } from "./offline";
 import "./style.css";
 
 function IconButton({
@@ -88,6 +92,10 @@ function Paper({
   complete,
   engine,
   narration,
+  downloads,
+  outdated,
+  offline,
+  pinPlayback,
   settings,
 }: {
   book: Article;
@@ -97,9 +105,20 @@ function Paper({
   complete: () => void;
   engine: Engine;
   narration: ReturnType<typeof useNarration>;
+  downloads: ReturnType<typeof useDownloads>;
+  outdated: boolean;
+  offline: boolean;
+  pinPlayback: (id: string) => void;
   settings: () => void;
 }) {
-  const audio = usePlayer(book, engine, complete, narration.starts);
+  const copy = downloads.items[book.id];
+  const audio = usePlayer(book, engine, complete, narration.starts, !!copy && !outdated, offline);
+  const active = audio.state !== "idle";
+  useEffect(() => {
+    if (!active || !offline) return;
+    pinPlayback(book.id);
+    return () => pinPlayback("");
+  }, [active, offline, book.id, pinPlayback]);
   const selected = engine === "gemini" && !narration.starts ? "mac" : engine;
   const [size, setSize] = persist("size", 22);
   const available = book.zh?.length === book.lines.length;
@@ -224,6 +243,32 @@ function Paper({
               <Bookmark fill={saved ? "currentColor" : "none"} />
             </IconButton>
           </section>
+          {downloads.supported && (
+            <div className="device-bar">
+              <span role="status">
+                {downloads.error || downloads.progress || (outdated
+                  ? "有新版文章" : copy?.starts
+                  ? `文章與錄音已下載 · ${(copy.bytes / 1048576).toFixed(1)} MB`
+                  : copy ? "文章已下載" : !downloads.ready ? "準備離線功能中…" :
+                    narration.starts ? "可離線閱讀及聆聽" : "可離線閱讀")}
+              </span>
+              {downloads.progress ? (
+                <button onClick={downloads.cancel}>取消</button>
+              ) : (
+                <>
+                  {!offline && (!copy || outdated || (!copy.starts && narration.starts)) &&
+                    <button disabled={!downloads.ready || narration.state === "loading"}
+                      onClick={() => void downloads.change(book, narration.starts)}>
+                      <Download />{outdated ? "更新" : "下載"}{narration.starts ? "文章與錄音" : "文章"}
+                    </button>}
+                  {copy && <button aria-label="移除離線下載" onClick={() => {
+                    if (window.confirm("移除此裝置的文章和錄音？Mac 上的原檔會保留。"))
+                      void downloads.change(book, undefined, true);
+                  }}><Trash2 /></button>}
+                </>
+              )}
+            </div>
+          )}
           <div className="tools">
             {["振假名", "生詞", "文法"].map((label, i) => (
               <button
@@ -576,6 +621,8 @@ function Paper({
 
 function Library({
   items,
+  downloads,
+  offline,
   narrationState,
   pick,
   title,
@@ -584,6 +631,8 @@ function Library({
   done,
 }: {
   items: Summary[];
+  downloads: Downloads;
+  offline: boolean;
   narrationState: string;
   pick: (id: string) => void;
   title: string;
@@ -595,10 +644,11 @@ function Library({
     [level, setLevel] = useState(""),
     [source, setSource] = useState(""),
     [bilingual, setBilingual] = useState(false),
-    [cachedOnly, setCachedOnly] = useState(false),
+    [category, setCategory] = useState<"all" | "gemini" | "device">("all"),
     [page, setPage] = useState(0);
   const [recordings, setRecordings] = useState<Record<string, "ready" | "saved"> | null>();
   useEffect(() => {
+    if (offline) return;
     let version = 0;
     function refresh() {
       const request = ++version;
@@ -612,12 +662,14 @@ function Library({
       version++;
       window.removeEventListener("focus", refresh);
     };
-  }, [narrationState]);
+  }, [narrationState, offline]);
+  const cachedOnly = !offline && category === "gemini";
   const cachedCount = items.filter(b => recordings?.[b.id]).length;
   const showTranslationFilter = items.some((b) => !b.translated);
   const hits = items.filter(
     (b) =>
       (!cachedOnly || recordings?.[b.id]) &&
+      (category !== "device" || downloads[b.id]) &&
       (!bilingual || b.translated) &&
       (!level || level === b.level) &&
       (!source || source === b.source) &&
@@ -655,22 +707,28 @@ function Library({
           </button>
         )}
       </div>
-      <div className="library-category" role="group" aria-label="語音分類">
-        <button aria-pressed={!cachedOnly} onClick={() => {
-          setCachedOnly(false);
+      {!offline && <div className="library-category" role="group" aria-label="語音分類">
+        <button aria-pressed={category === "all"} onClick={() => {
+          setCategory("all");
           setPage(0);
         }}>
           {title === "文章庫" ? "全部文章" : "全部收藏"}
         </button>
         <button aria-pressed={cachedOnly} onClick={() => {
-          setCachedOnly(true);
+          setCategory("gemini");
           setPage(0);
         }}>
           <AudioLines aria-hidden="true" />
           Gemini 已快取
           {recordings && <span>{cachedCount}</span>}
         </button>
-      </div>
+        {!!Object.keys(downloads).length && (
+          <button aria-pressed={category === "device"} onClick={() => {
+            setCategory("device");
+            setPage(0);
+          }}><Download aria-hidden="true" />已下載</button>
+        )}
+      </div>}
       <div className="filters">
         <label>
           <Search />
@@ -735,7 +793,9 @@ function Library({
               <b lang="ja">{b.title}</b>
               <span>
                 {b.count} 句 · {Math.ceil(b.chars / 225)} 分鐘
-                {recordings?.[b.id] && (
+                {downloads[b.id] && <em><Download aria-hidden="true" />
+                  {downloads[b.id].starts ? "含錄音" : "已下載"}</em>}
+                {!offline && recordings?.[b.id] && !downloads[b.id]?.starts && (
                   <em title={recordings[b.id] === "ready" ? "Gemini 已快取" : "已有 Gemini 原檔，請在朗讀設定重新切句"}>
                     <AudioLines aria-hidden="true" />
                     {recordings[b.id] === "ready" ? "Gemini" : "待切句"}
@@ -841,34 +901,72 @@ function App() {
     [done, setDone] = persist<string[]>("done", []);
   const [book, update] = useState<Article>(),
     [engine, setEngine] = persist<Engine>("engine", "auto");
-  const [error, setError] = useState(false),
+  const [connection, setConnection] = useState<"loading" | "online" | "offline" | "reconnecting">(
+    navigator.onLine ? "loading" : "offline",
+  );
+  const offline = connection === "offline" || connection === "reconnecting";
+  const [pinned, pinPlayback] = useState(""),
     [voice, setVoice] = useState<Voice>();
+  const downloads = useDownloads();
+  const localBooks = Object.values(downloads.items).map(entry => entry.book);
+  const library = offline ? localBooks : items;
+  const activeId = offline && !downloads.items[id] ? localBooks[0]?.id || "" : id;
+  const local = downloads.items[activeId];
+  // Keep the current recording and its sentence timeline together until playback stops.
+  const playOffline = offline || (!!local && pinned === activeId);
+  const article = playOffline ? local?.book : book?.id === id ? book : undefined;
   const dialog = useRef<HTMLDialogElement>(null);
-  const narration = useNarration(id);
+  const job = useNarration(activeId, offline);
+  const outdated = useMemo(() => !!local && !!article && local.book !== article &&
+    JSON.stringify(local.book) !== JSON.stringify(article), [article, local]);
+  const recorded = !outdated && !!local?.starts;
+  const narration = recorded
+    ? { ...job, state: "ready" as const, starts: local.starts, working: false }
+    : offline ? { ...job, state: "offline" as const, starts: undefined, working: false } : job;
   const prepared = narration.state === "ready";
-  const playback = engine === "gemini" && !prepared ? "mac" : engine;
+  const [override, setOverride] = useState("");
+  const preference = recorded && (playOffline || override !== activeId) ? "gemini" : engine;
+  const playback = preference === "gemini" && !prepared ? "mac" : preference;
   useEffect(() => {
-    get<Summary[]>("articles")
-      .then((data) => {
-        setItems(data);
-        if (!data.some((a) => a.id === id)) choose(data[0].id);
-      })
-      .catch(() => setError(true));
+    const lost = () => setConnection("offline");
+    const restore = () => setConnection(current => current === "offline" ? "reconnecting" : current);
+    window.addEventListener("offline", lost);
+    window.addEventListener("online", restore);
+    return () => {
+      window.removeEventListener("offline", lost);
+      window.removeEventListener("online", restore);
+    };
   }, []);
   useEffect(() => {
-    if (!id || !items.length) return;
+    if (connection !== "loading" && connection !== "reconnecting") return;
     let live = true;
-    get<Article>("articles/" + id)
+    get<Summary[]>("articles", AbortSignal.timeout(5000))
+      .then((data) => {
+        if (!live) return;
+        setItems(data);
+        if (connection === "reconnecting" && local) {
+          choose(activeId);
+          update(local.book);
+        } else if (!data.some((a) => a.id === id)) choose(data[0].id);
+        setConnection("online");
+      })
+      .catch(() => { if (live) setConnection("offline"); });
+    return () => { live = false; };
+  }, [connection, activeId, id, local]);
+  useEffect(() => {
+    if (offline || !id || !items.some(item => item.id === id)) return;
+    let live = true;
+    get<Article>("articles/" + id, AbortSignal.timeout(5000))
       .then((data) => {
         if (live) update(data);
       })
       .catch(() => {
-        if (live) setError(true);
+        if (live) setConnection("offline");
       });
     return () => {
       live = false;
     };
-  }, [id, items]);
+  }, [id, items, offline]);
   function nav(i: number) {
     setPage(i);
     window.scrollTo(0, 0);
@@ -878,6 +976,7 @@ function App() {
   }
   function settings() {
     dialog.current?.showModal();
+    if (offline) return;
     void narration.refresh();
     const refresh = () => get<Voice>("voice").then(setVoice).catch(() => setVoice(undefined));
     void refresh();
@@ -924,16 +1023,23 @@ function App() {
           </div>
         </div>
       </header>
-      {error ? (
-        <div className="empty">
-          無法載入文章，請確認 Python 服務正在執行。
-          <button onClick={() => location.reload()}>重新載入</button>
-        </div>
+      {offline && <div className="offline-status">
+        <WifiOff /> 離線閱讀 · {localBooks.length} 篇
+        <button disabled={connection === "reconnecting"} onClick={() => setConnection("reconnecting")}>
+          {connection === "reconnecting" ? "連線中…" : "重新連線"}
+        </button>
+      </div>}
+      {offline && !localBooks.length ? (
+        <div className="empty">{downloads.error || (downloads.loaded
+          ? "此裝置還沒有下載文章。請先連線到 Mac，在文章上方選擇下載。"
+          : "正在讀取下載的文章…")}</div>
       ) : page !== 0 ? (
         <Library
           key={page}
+          offline={offline}
+          downloads={downloads.items}
           narrationState={narration.state}
-          items={page === 1 ? items : items.filter((b) => saved.includes(b.id))}
+          items={page === 1 ? library : library.filter((b) => saved.includes(b.id))}
           title={titles[page]}
           saved={saved}
           save={save}
@@ -943,17 +1049,21 @@ function App() {
             nav(0);
           }}
         />
-      ) : book && book.id === id ? (
+      ) : article ? (
         <Paper
-          key={id}
-          book={book}
-          saved={saved.includes(id)}
-          save={() => save(id)}
-          done={done.includes(id)}
+          key={activeId}
+          book={article}
+          outdated={outdated}
+          offline={playOffline}
+          pinPlayback={pinPlayback}
+          downloads={downloads}
+          saved={saved.includes(activeId)}
+          save={() => save(activeId)}
+          done={done.includes(activeId)}
           complete={() =>
-            setDone((old) => (old.includes(id) ? old : [...old, id]))
+            setDone((old) => (old.includes(activeId) ? old : [...old, activeId]))
           }
-          engine={engine}
+          engine={preference}
           narration={narration}
           settings={settings}
         />
@@ -985,9 +1095,13 @@ function App() {
             <button
               className={playback === v ? "picked" : ""}
               aria-pressed={playback === v}
-              disabled={v === "gemini" && !prepared}
+              disabled={(v === "gemini" && !prepared) || (offline && recorded)}
               key={v}
-              onClick={() => setEngine(v)}
+              onClick={() => {
+                if (v !== playback) pinPlayback("");
+                setOverride(recorded ? activeId : "");
+                setEngine(v);
+              }}
             >
               <span>
                 {title}
@@ -996,9 +1110,9 @@ function App() {
               {playback === v && <Check />}
             </button>
           ))}
-          {book && book.id === id && <PrepareStory title={book.title} job={narration} />}
-          {voice?.gemini && <GeminiUsage usage={voice.gemini} />}
-          {voice && (
+          {!offline && article && <PrepareStory title={article.title} job={narration} />}
+          {!offline && voice?.gemini && <GeminiUsage usage={voice.gemini} />}
+          {!offline && voice && (
             <p>
               {voice.limit === null
                 ? "請將 CHIRP_MONTHLY_LIMIT 設為整數並重啟後端。"
@@ -1009,7 +1123,8 @@ function App() {
             </p>
           )}
           <p>
-            兩種雲端語音會將朗讀內容送至 Google。選擇 Mac 可離線練習。
+            {offline ? "離線時只播放已存在這台裝置上的錄音。" : "兩種雲端語音會將朗讀內容送至 Google。Mac 語音需要連線到這台 Mac。"}
+            {!downloads.supported && " 手機離線下載請使用 HTTPS 版網站。"}
           </p>
         </div>
       </dialog>

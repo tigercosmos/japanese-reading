@@ -1,10 +1,11 @@
 import { useRef, useState, useEffect } from "react";
 import { persist, type Engine, type Article } from "./model";
+import { deviceClip, rememberClip } from "./offline";
 
 type Mode = "one" | "loop" | "all" | "word";
 type State = "idle" | "loading" | "playing" | "paused";
 
-export function usePlayer(book: Article, engine: Engine, finish: () => void, starts?: number[]) {
+export function usePlayer(book: Article, engine: Engine, finish: () => void, starts?: number[], downloaded = false, offline = false) {
   const [line, setLine] = persist("line." + book.id, 0);
   const [speed, setSpeed] = persist("speed", 1);
   const [state, setState] = useState<State>("idle");
@@ -66,7 +67,7 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void, sta
     function fail() {
       if (id === generation.current) {
         stop();
-        setError("朗讀失敗，請檢查語音設定或本機服務。");
+        setError(offline ? "這段語音尚未存在此裝置，請連線後再播放。" : "朗讀失敗，請檢查語音設定或本機服務。");
       }
     }
     const sourceEngine = engine === "gemini" && !starts ? "mac" : engine;
@@ -77,12 +78,25 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void, sta
       const retry = sourceEngine !== "mac" && undecodable.current.has(sourceEngine + key);
       const source = retry ? "mac" : sourceEngine;
       try {
-        const response = await fetch(
-          `/api/audio/${book.id}/${key}?engine=${source}`,
-          { method: "POST", signal: abort.signal },
-        );
+        const localKey = (unit === "word" && source === "gemini" ? "mac" : source) + "/" + key;
+        let response = downloaded ? await deviceClip(book.id, localKey).catch(() => undefined) : undefined;
+        if (!response && downloaded && source === "auto" && (offline || !navigator.onLine))
+          response = await deviceClip(book.id, "mac/" + key).catch(() => undefined);
+        if (!response) {
+          if (offline || !navigator.onLine) return null;
+          response = await fetch(
+            `/api/audio/${book.id}/${key}?engine=${source}`,
+            { method: "POST", signal: abort.signal },
+          );
+        }
         if (!response.ok) return null;
-        return { blob: await response.blob(), headers: response.headers, key, retry };
+        const blob = await response.blob();
+        const actual = response.headers.get("x-engine");
+        if (downloaded && actual && actual !== "gemini" && !response.headers.has("x-device")) {
+          const prefix = actual === "chirp" ? "auto" : actual;
+          void rememberClip(book.id, prefix + "/" + key, blob, actual).catch(() => {});
+        }
+        return { blob, headers: response.headers, key, retry };
       } catch {
         return null;
       }

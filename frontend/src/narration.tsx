@@ -10,13 +10,13 @@ type Narration = {
 
 const loading: Narration = { state: "loading" };
 
-export function useNarration(id: string) {
+export function useNarration(id: string, disconnected = false) {
   const [result, setResult] = useState<{ id: string; data: Narration }>();
   const version = useRef(0);
   const current = result?.id === id ? result.data : loading;
   const working = current.state === "generating" || current.state === "splitting";
   const refresh = useCallback(async (prepare = false, regenerate = false) => {
-    if (!id) return;
+    if (!id || disconnected) return;
     const request = ++version.current;
     const reuse = prepare && current.saved && !regenerate;
     if (prepare) setResult({ id, data: { state: reuse ? "splitting" : "generating" } });
@@ -32,15 +32,16 @@ export function useNarration(id: string) {
     } catch {
       if (request === version.current) setResult({ id, data: { state: "offline" } });
     }
-  }, [id, current.saved]);
+  }, [id, current.saved, disconnected]);
 
   useEffect(() => {
+    if (disconnected) return;
     if (current.state === "loading") void refresh();
     if (working || current.state === "busy" || current.state === "offline") {
       const timer = window.setTimeout(() => void refresh(), 2000);
       return () => window.clearTimeout(timer);
     }
-  }, [current, refresh, working, id]);
+  }, [current, refresh, working, id, disconnected]);
 
   return { ...current, working, refresh };
 }

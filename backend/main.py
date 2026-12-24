@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 
 if "uvicorn" in sys.argv[0]:
@@ -13,15 +14,29 @@ from typing import Literal
 from anyio import from_thread
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from scripts.mobile import mobile_host
 
 from . import gemini, narration, speech
 
 DATA = Path(__file__).resolve().parents[1] / "data"
+DIST = DATA.parent / "frontend" / "dist"
+HTTPS_HOST = os.getenv("HIYORI_HTTPS_HOST") or mobile_host()
 app = FastAPI(title="日和文庫")
 app.add_middleware(
-    TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
+    TrustedHostMiddleware,
+    allowed_hosts=[
+        "localhost",
+        "acliu-main-pc",
+        "127.0.0.1",
+        "0.0.0.0",
+        "testserver",
+        *([HTTPS_HOST] if HTTPS_HOST else []),
+        *os.getenv("HIYORI_IPV4", "").split(),
+    ],
 )
 app.add_middleware(GZipMiddleware, minimum_size=2000)
 INDEX = DATA / "index.json"
@@ -105,6 +120,12 @@ def voice():
 def check_origin(request):
     origin = request.headers.get("origin")
     if (
+        HTTPS_HOST
+        and request.headers["host"] == f"{HTTPS_HOST}:8443"
+        and origin == f"https://{HTTPS_HOST}:8443"
+    ):
+        return
+    if (
         origin is not None
         and origin != f"{request.url.scheme}://{request.headers['host']}"
     ):
@@ -173,3 +194,7 @@ def audio(
         media_type="audio/wav" if name == "mac" else "audio/mpeg",
         headers={"X-Engine": name, "X-Cached": str(int(cached)), "X-Fallback": reason},
     )
+
+
+if DIST.is_dir():
+    app.mount("/", StaticFiles(directory=DIST, html=True), name="reader")

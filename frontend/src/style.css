@@ -324,6 +324,44 @@ nav .active:after,
   font-size: 14px;
   font-weight: 500;
 }
+.device-bar,
+.offline-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px clamp(12px, 3vw, 32px);
+  background: #f1f6f0;
+  color: #325f55;
+  font-size: 13px;
+}
+.device-bar span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.device-bar button,
+.offline-status button {
+  min-height: 34px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: #fff;
+  color: #20695e;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.device-bar svg,
+.offline-status svg {
+  width: 16px;
+  height: 16px;
+}
+.offline-status {
+  justify-content: center;
+  background: #f9efdc;
+  color: #71532c;
+}
+@media (display-mode: standalone) {
+  footer { padding-bottom: env(safe-area-inset-bottom); }
+  .layout { margin-bottom: env(safe-area-inset-bottom); }
+}
 .switch {
   --color: var(--red);
   gap: 9px;

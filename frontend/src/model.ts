@@ -58,8 +58,8 @@ export function toggle(items: string[], key: string) {
     ? items.filter((id) => id !== key)
     : [...items, key];
 }
-export async function get<T>(path: string): Promise<T> {
-  const r = await fetch("/api/" + path);
+export async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const r = await fetch("/api/" + path, { signal });
   if (!r.ok) throw Error("讀取失敗");
   return r.json();
 }
