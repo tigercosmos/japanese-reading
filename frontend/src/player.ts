@@ -47,16 +47,21 @@ export function usePlayer(book: Article, engine: Engine, finish: () => void, sta
   }
   function select(index: number, scroll = true) {
     setLine(index);
-    if (scroll) {
-      const el = document.getElementById("line-" + index);
-      const rect = el?.getBoundingClientRect();
-      if (
-        el &&
-        rect &&
-        (rect.top < 92 || rect.bottom > window.innerHeight - 120)
-      )
-        el.scrollIntoView({ block: "center", behavior: "smooth" });
-    }
+    if (!scroll) return;
+    const line = document.getElementById("line-" + index)?.getBoundingClientRect();
+    if (!line) return;
+
+    const tools = document.querySelector(".tools");
+    // The toolbar may still be below the banner when playback starts.
+    const top = tools
+      ? parseFloat(getComputedStyle(tools).top) + tools.getBoundingClientRect().height
+      : 0;
+    const bottom = document.querySelector("footer")?.getBoundingClientRect().top
+      ?? window.innerHeight;
+    if (line.top >= top && line.bottom <= bottom) return;
+
+    const padding = Math.max(0, (bottom - top - line.height) / 2);
+    window.scrollBy({ top: line.top - top - padding, behavior: "smooth" });
   }
   function play(index: number, kind: Mode = "one") {
     stop();

@@ -1,3 +1,4 @@
+import { mockTranslations } from "./article";
 import { silentClip } from "./clip";
 import { test, expect } from "@playwright/test";
 
@@ -80,6 +81,71 @@ test("mobile layout and jump between a word and its sentence", async ({
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     375,
   );
+});
+
+test("reading controls stay reachable while scrolling on phones and desktop", async ({ page }) => {
+  await mockTranslations(page);
+  await page.reload();
+  const tools = page.locator(".tools");
+  const translate = tools.getByRole("button", { name: "翻譯", exact: true });
+  const controls = [
+    tools.getByRole("switch", { name: "振假名", exact: true }),
+    tools.getByRole("switch", { name: "生詞", exact: true }),
+    tools.getByRole("switch", { name: "文法", exact: true }),
+    translate,
+    tools.getByRole("button", { name: "縮小文字", exact: true }),
+    tools.getByRole("button", { name: "放大文字", exact: true }),
+  ];
+  const top = () => tools.evaluate(el => el.getBoundingClientRect().top);
+  for (const width of [320, 390, 820, 821, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.locator("#line-12").evaluate(el => el.scrollIntoView({ block: "center" }));
+    const offset = width <= 820 ? 0 : await page.locator("header").evaluate(
+      el => el.getBoundingClientRect().bottom,
+    );
+    await expect.poll(top).toBe(offset);
+    for (const control of controls) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await expect(control).toBeEnabled();
+    }
+    await translate.click();
+    await expect(translate).toHaveAttribute("aria-pressed", "true");
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    await expect.poll(top).toBe(offset);
+    await tools.getByRole("switch", { name: "振假名" }).click();
+    await expect(page.locator("ruby")).toHaveCount(0);
+    await tools.getByRole("switch", { name: "振假名" }).click();
+    await translate.click();
+  }
+});
+
+test("playback keeps the sentence visible between the toolbar and player", async ({ page }) => {
+  await page.route("**/api/audio/**", route => route.fulfill({
+    contentType: "audio/wav", body: silentClip(16000),
+  }));
+  const line = page.locator("#line-7");
+  const placement = () => line.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const top = document.querySelector(".tools")!.getBoundingClientRect().bottom;
+    const bottom = document.querySelector("footer")!.getBoundingClientRect().top;
+    return { above: rect.top - top, below: bottom - rect.bottom };
+  });
+  for (const [width, height] of [[1280, 850], [844, 356], [844, 320]]) {
+    await page.setViewportSize({ width, height });
+    await line.evaluate(el => {
+      el.click();
+      el.scrollIntoView({ block: "start" });
+      const tools = document.querySelector(".tools")!.getBoundingClientRect();
+      window.scrollBy(0, -(tools.top + tools.height / 2));
+    });
+    expect((await placement()).above).toBeLessThan(0);
+    await page.getByRole("button", { name: "朗讀本句" }).click();
+    await expect.poll(async () => {
+      const { above, below } = await placement();
+      const fits = above + below >= 0;
+      return fits ? Math.abs(above - below) : Math.abs(above);
+    }).toBeLessThan(1);
+  }
 });
 
 test("Mac voice generates and reuses audio for sentence playback", async ({
@@ -229,11 +295,7 @@ test("full reading plays each sentence once in order and stops", async ({
 });
 
 test("Traditional Chinese follows each sentence and keeps its display preference", async ({ page }) => {
-  const labels = Array.from({ length: 26 }, (_, i) => `測試列 ${i + 1}`);
-  await page.route("**/api/articles/*", async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({ response, json: { ...await response.json(), zh: labels } });
-  });
+  const labels = await mockTranslations(page);
   await page.reload();
   const toggle = page.getByRole("button", { name: "翻譯", exact: true });
   const translations = page.locator('.line .translation[lang="zh-Hant"]');

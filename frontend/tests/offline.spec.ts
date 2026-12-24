@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { mockTranslations } from "./article";
 import { silentClip } from "./clip";
 
 test.use({ baseURL: "http://127.0.0.1:8777", viewport: { width: 375, height: 812 } });
@@ -59,6 +60,7 @@ for (const mode of ["全文朗讀", "單句循環"]) {
 }
 
 test("reopen a downloaded story offline, play both modes and delete it", async ({ page, context }) => {
+  await mockTranslations(page);
   const requests: string[] = [];
   await context.route("**/api/narration/*", route => route.fulfill({ json: ready }));
   await context.route("**/api/audio/**", route => {

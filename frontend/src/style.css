@@ -1,4 +1,5 @@
 :root {
+  --top-height: 76px;
   --red: #cf4b36;
   --ink: #302f2b;
   --muted: #787871;
@@ -112,7 +113,7 @@ nav,
   align-items: center;
 }
 .top {
-  height: 76px;
+  height: var(--top-height);
 }
 .brand {
   font: 700 25px/1 var(--serif);
@@ -198,8 +199,14 @@ nav .active:after,
   border: 1px solid var(--border);
   border-radius: 19px;
   background: white;
-  overflow: hidden;
   box-shadow: 0 3px 10px #4b382107;
+}
+.paper {
+  overflow: clip;
+}
+.notes,
+.tile {
+  overflow: hidden;
 }
 .banner {
   background:
@@ -317,6 +324,10 @@ nav .active:after,
   box-shadow: 0 2px 8px #5433151a;
 }
 .tools {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: white;
   padding: 0 32px;
   min-height: 65px;
   border-bottom: 1px solid var(--border);
@@ -1480,6 +1491,9 @@ dialog::backdrop,
     position: sticky;
     top: 0;
     z-index: 4;
+  }
+  .tools {
+    top: calc(var(--top-height) + 1px);
   }
   .notes {
     top: 99px;
