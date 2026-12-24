@@ -69,8 +69,8 @@ CHIRP_MONTHLY_LIMIT=0 GEMINI_TTS_BUDGET_USD=0 make run
 
 ## 版權聲明
 
-Copyright © 2026 tigercosmos. 保留所有權利。
+Copyright © 2026 tigercosmos.
 
-本聲明適用於日和文庫的原創程式碼與文件。第三方文章、詞典、套件及其他素材的權利歸各權利人所有，使用時請遵守各來源的授權條款。
+日和文庫的原創程式碼與文件採用 [MIT 授權條款](LICENSE)。你可以使用、修改、散布及商業利用。複製全部或實質部分時，請保留版權聲明與授權條款。軟體按現狀提供，不附任何擔保。
 
-本專案供個人日文學習使用。截圖中的日文節錄自 [Dino Kids〈まねきねこ〉](https://dino-kids.com/ja/stories/maneki-neko)，原文與繁中譯文僅供示範閱讀功能。本專案不授予重製或散布第三方內容的權利。公開分享文章、譯文、PDF 或朗讀音檔前，請先確認已取得所需授權。
+**第三方內容另依各自的授權條款使用。** 文章、詞典、套件及其他第三方素材的權利歸各權利人所有。截圖中的日文節錄自 [Dino Kids〈まねきねこ〉](https://dino-kids.com/ja/stories/maneki-neko)，原文與繁中譯文僅供示範閱讀功能。公開分享文章、譯文、PDF 或朗讀音檔前，請先確認已取得所需授權。
